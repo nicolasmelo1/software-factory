@@ -101,3 +101,25 @@ jobs:
           # zizmor still exits non-zero, which is what fails the build.
           advanced-security: false
           annotations: true
+
+  # release.yml only runs when a release is cut, so a Windows-only compile or
+  # packaging break would otherwise stay invisible until release day.
+  windows-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build Windows binary
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - name: Package and smoke-test Windows binary
+        shell: bash
+        run: |
+          set -eu
+          target="x86_64-pc-windows-msvc"
+          mkdir -p dist
+          cp "target/$target/release/sf.exe" "dist/sf-$target.exe"
+          cd dist
+          sha256sum "sf-$target.exe" > "sf-$target.exe.sha256"
+          sha256sum -c "sf-$target.exe.sha256"
+          "./sf-$target.exe" --version

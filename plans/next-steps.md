@@ -65,6 +65,8 @@ suite comes last, because it needs both to have something to prove end to end.
 
 | 18 | [Duplicate code is detected](duplicate-code-is-detected.md) | A repository declaring any of typescript, python, go, rust or ruby is told by `sf check` when nothing runs jscpd, and this repository's own CI fails when its Rust sources cross the measured duplication ceiling. |
 
+| 19 | [Publish prebuilt Windows binary](windows-prebuilt-binary.md) | `release.yml` builds, checksum-verifies, smoke-tests, and publishes `sf-x86_64-pc-windows-msvc.exe` and its `.sha256`, `software-factory.yml` enforces the Windows build and smoke test on every pull request, and `sf verify` and `sf check` are green. |
+
 ## Parked
 
 Nothing is parked. Rule packs waited on version-conditional activation, which

@@ -68,10 +68,20 @@ jobs:
         include:
           - runner: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            ext: ""
+            smoke_test: "true"
           - runner: macos-latest
             target: aarch64-apple-darwin
+            ext: ""
+            smoke_test: "true"
           - runner: macos-latest
             target: x86_64-apple-darwin
+            ext: ""
+            smoke_test: "false"
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: ".exe"
+            smoke_test: "true"
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -85,22 +95,30 @@ jobs:
       # it is in the binary, printed by `sf --version`, and repeated in the
       # release notes. A separate file would be a second copy to drift.
       - name: Package
+        shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          EXT: ${{ matrix.ext }}
+          SMOKE_TEST: ${{ matrix.smoke_test }}
         run: |
           set -eu
           mkdir -p dist
-          cp "target/$TARGET/release/sf" "dist/sf-$TARGET"
-          # `sha256sum` on Linux, `shasum` on macOS. Neither is on both, and
-          # picking one would have failed exactly one of the three build jobs
-          # after everything else in them had already passed.
+          cp "target/$TARGET/release/sf$EXT" "dist/sf-$TARGET$EXT"
+          # `sha256sum` on Linux and Git Bash on Windows, `shasum` on macOS.
+          # Neither is on all three, and picking one would fail a build job
+          # after everything else in it had already passed.
           cd dist
           if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "sf-$TARGET" > "sf-$TARGET.sha256"
+            sha256sum "sf-$TARGET$EXT" > "sf-$TARGET$EXT.sha256"
+            sha256sum -c "sf-$TARGET$EXT.sha256"
           else
-            shasum -a 256 "sf-$TARGET" > "sf-$TARGET.sha256"
+            shasum -a 256 "sf-$TARGET$EXT" > "sf-$TARGET$EXT.sha256"
+            shasum -a 256 -c "sf-$TARGET$EXT.sha256"
           fi
-          cat "sf-$TARGET.sha256"
+          cat "sf-$TARGET$EXT.sha256"
+          if [ "$SMOKE_TEST" = "true" ]; then
+            "./sf-$TARGET$EXT" --version
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sf-${{ matrix.target }}
