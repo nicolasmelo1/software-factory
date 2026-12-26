@@ -18,6 +18,14 @@ shasum -a 256 -c sf-aarch64-apple-darwin.sha256
 chmod +x sf-aarch64-apple-darwin && mv sf-aarch64-apple-darwin ~/.local/bin/sf
 ```
 
+On Windows (PowerShell):
+
+```powershell
+Invoke-WebRequest -Uri https://github.com/nicolasmelo1/software-factory/releases/latest/download/sf-x86_64-pc-windows-msvc.exe -OutFile sf.exe
+Invoke-WebRequest -Uri https://github.com/nicolasmelo1/software-factory/releases/latest/download/sf-x86_64-pc-windows-msvc.exe.sha256 -OutFile sf.exe.sha256
+(Get-FileHash sf.exe -Algorithm SHA256).Hash.ToLower() -eq ((Get-Content sf.exe.sha256).Split()[0].ToLower())
+```
+
 Or build it, if you have cargo:
 
 ```sh
