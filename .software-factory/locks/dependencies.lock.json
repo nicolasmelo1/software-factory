@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "files": {
-    "Cargo.lock": "75af394e809a5e7d8cd93a10594e4229e55e22ab12566d495f72b07fd59d7d55",
+    "Cargo.lock": "ca06a9b658d305eb193122a5aed4b986a7eaf0988d4eece76ef56df33ba9d56f",
     "Cargo.toml": "01afb2ff50521d12759171fe1aac7e5d6ea548530c5eb7ebbe45dabc14c9cb0b"
   }
 }
