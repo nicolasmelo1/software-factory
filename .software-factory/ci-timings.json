@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "jobs": {
+    "factory": { "p50_seconds": 88 },
+    "hazards": { "p50_seconds": 40 },
+    "windows-build": { "p50_seconds": 116 }
+  }
+}

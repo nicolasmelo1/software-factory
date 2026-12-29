@@ -204,6 +204,7 @@ fn inert_bookkeeping_reason(
         }
         CheckKind::Toolchain => inert_toolchain_reason(options, ctx),
         CheckKind::RuntimePin => super::runtime_pin::inert_reason(ctx.root),
+        CheckKind::CiBudget => super::ci_budget::inert_reason(options, ctx.root),
         CheckKind::Evidence => inert_evidence_reason(ctx),
         CheckKind::Cadence {
             mode: CadenceMode::GateCoverage,

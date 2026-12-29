@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "jobs": {
+    "e2e": { "p50_seconds": 1100 }
+  }
+}

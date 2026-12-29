@@ -293,6 +293,9 @@ fn select_rules<'a>(
                 // no version gives it nothing to hold a process to.
                 && (!matches!(r.check, crate::catalog::CheckKind::RuntimePin)
                     || crate::checks::runtime_pin::inert_reason(root).is_none())
+                // The CI budget rule is opt-in per repository: init cannot
+                // invent ceilings, so enabling it here would make it inert.
+                && !matches!(r.check, crate::catalog::CheckKind::CiBudget)
         })
         .collect()
 }

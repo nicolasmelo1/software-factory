@@ -79,3 +79,62 @@ sf check --allow-commands      # or SF_ALLOW_COMMANDS=1
 A policy file is data that travels with a clone, so running whatever it says
 would make cloning a repository dangerous. Without the flag the rule still
 reports — a check that did not run is not a check that passed.
+
+## Keeping CI jobs inside a time budget
+
+`L6.CI_JOBS_STAY_WITHIN_TIME_BUDGET` is opt-in. Declare one entry per CI job
+under `ci_budgets` in the rule's options; a job with no entry is not measured:
+
+```yaml
+rules:
+  L6.CI_JOBS_STAY_WITHIN_TIME_BUDGET:
+    enabled: true
+    options:
+      timing_snapshot: ".software-factory/ci-timings.json"
+      ci_budgets:
+        e2e:
+          max_p50_seconds: 900
+          max_shard_imbalance: 1.5
+          max_items_per_shard: 4
+          shards: 6
+          items: [checkout, search, billing, onboarding]
+          overrides:
+            full-project-workflow:
+              max_p50_seconds: 1500
+              allow_imbalance: true
+```
+
+The checks read a committed JSON snapshot rather than the GitHub API, so
+`sf check` stays deterministic and offline during a pull request. The default
+snapshot path is `.software-factory/ci-timings.json`; a scheduled or manual CI
+refresh writes the file, and the repository commits it:
+
+```json
+{
+  "schema_version": 1,
+  "jobs": {
+    "e2e": {
+      "p50_seconds": 1100,
+      "shards": { "1": 700, "2": 400 },
+      "items": [
+        { "name": "full-project-workflow", "shard": "1", "p50_seconds": 900 },
+        { "name": "checkout", "shard": "2", "p50_seconds": 200 }
+      ]
+    }
+  }
+}
+```
+
+`max_p50_seconds` is compared with the job's `p50_seconds`. Every shard p50 is
+compared with the job's median shard p50 times `max_shard_imbalance`; the
+finding names the shard, its p50, the median and the multiplier. When
+`max_items_per_shard` is set, the static `items` and `shards` fields (falling
+back to the snapshot's item and shard lists) are used to flag fan-out debt even
+before any new telemetry is recorded. Findings name the offending job or shard,
+the measured duration or ratio, and the ceiling it crossed.
+
+`overrides` is keyed by item or shard name. `max_p50_seconds` on an override
+replaces the job ceiling for that item or shard, and `allow_imbalance: true`
+marks an intentionally long shard (for example one full-project scenario) as
+explicit rather than noisy. A job entry with no `ci_budgets` at all is inert:
+`L5.NO_INERT_RULE` says so unless the rule is disabled with a written reason.

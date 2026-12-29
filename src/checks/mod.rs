@@ -2,6 +2,7 @@
 
 pub mod cadence;
 pub mod catalog_tightening;
+pub mod ci_budget;
 pub mod command;
 pub mod comment_block;
 pub mod complexity;
@@ -331,6 +332,7 @@ fn run_bookkeeping(
         CheckKind::CatalogTightening => catalog_tightening::run(rule, ctx),
         CheckKind::Command => command::run(rule, opts, ctx),
         CheckKind::RuntimePin => runtime_pin::run(rule, ctx),
+        CheckKind::CiBudget => ci_budget::run(rule, opts, ctx),
         // Handled by `run_one` before it delegates here. Not `unreachable!`:
         // an added kind should reach its own arm, not abort the run.
         CheckKind::Shape { .. }

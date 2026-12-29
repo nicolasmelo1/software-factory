@@ -27,6 +27,8 @@ crosses:
   - { mechanism: inertness, answer: works, proof: "test:tests/ci_budget.rs (A2-A3): rule activates only when ci_budgets is configured and emits real findings when violated" }
   - { mechanism: overlay, answer: n/a, why: "CI time budgets are opt-in per-repository policy fields; overlay runs without policy skip the rule" }
   - { mechanism: generated-docs, answer: works, proof: "`sf docs --check` after adding the new L6 rule to docs/rules.md" }
+  - { mechanism: plans, answer: works, proof: "the cadence inertness arm only adds the opt-in CI-budget reason; plan declaration and cadence behaviour are unchanged" }
+  - { mechanism: init-and-interview, answer: works, proof: "test:tests/ci_budget.rs (A1): init leaves an unconfigured opt-in CI-budget rule off" }
 guarantee:
   - { holds: "a repository that declares a CI time budget cannot silently accumulate sequential test growth or severe shard imbalance without sf check naming the job, the measured duration, and the ceiling it crossed", not_against: "transient GitHub Actions runner queue spikes that do not move the p50 execution duration" }
 failures:
@@ -36,6 +38,11 @@ cut:
   - "Automatic rewriting of .github/workflows/*.yml: workflow edits stay deliberate and human-reviewed under L2.FACTORY_CONFIG_IS_LOCKED"
   - "Automatic sharding execution: covered in the follow-up plan (sf-shards-growing-suites-on-demand.md) which reuses the timing schema introduced here"
   - "Runner billing optimization across OS multipliers (macOS/Windows): out of scope for the first budget rule"
+deviations:
+  - "src/checks/cadence.rs: inertness reason for the opt-in ci_budget kind"
+  - "src/fixtures.rs: built-in mutation fixture ships beside the rule"
+  - "src/init.rs: init must not enable an unconfigured opt-in rule"
+  - "README.md and docs/concepts/the-seven-layers.md: regenerated rule summary"
 exit: "A repository declaring CI time budgets gets deterministic sf check findings when job p50 duration, shard imbalance, or items-per-shard density crosses its ceiling, and sf verify proves the rule fires and clears"
 ---
 # CI jobs stay within their time budget

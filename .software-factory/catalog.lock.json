@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "sf_version": "0.4.5",
-  "catalog_digest": "488c1825434c699d6499b4be7b5d2a10ef13da162a76b291094bd3e95bccd78b",
+  "catalog_digest": "9a3dabe98e30766835e55cb2b2e5f8705322a5c96d6f66dd485a966b1ed9978a",
   "rules": {
     "L0.EXCEPTIONS_HAVE_ONE_HOME": {
       "severity": "high",
@@ -334,6 +334,17 @@
     },
     "L6.A_PRIVATE_NAME_STAYS_PRIVATE": {
       "severity": "critical",
+      "scope": 0,
+      "exclude": 0,
+      "forbidden": 0,
+      "narrowed_patterns": 0,
+      "languages": 0,
+      "tools": 0,
+      "must_live_in": 0,
+      "must_not_live_in": 0
+    },
+    "L6.CI_JOBS_STAY_WITHIN_TIME_BUDGET": {
+      "severity": "medium",
       "scope": 0,
       "exclude": 0,
       "forbidden": 0,

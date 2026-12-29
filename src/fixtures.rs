@@ -627,6 +627,15 @@ pub const FIXTURES: &[Fixture] = &[
         files: &[(".github/workflows/ci.yml", CI_WITHOUT_HAZARD_TOOLS)],
     },
     Fixture {
+        rule: "L6.CI_JOBS_STAY_WITHIN_TIME_BUDGET",
+        policy_extra: "      ci_budgets:\n        e2e:\n          max_p50_seconds: 900\n",
+        extra_rules: "",
+        files: &[(
+            ".software-factory/ci-timings.json",
+            "{\n  \"schema_version\": 1,\n  \"jobs\": {\n    \"e2e\": { \"p50_seconds\": 1100 }\n  }\n}\n",
+        )],
+    },
+    Fixture {
         rule: "L6.URLS_ARE_DECODED_BY_THE_PLATFORM",
         policy_extra: "",
         extra_rules: "",

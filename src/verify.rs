@@ -344,3 +344,69 @@ defaults:
         let _ = std::fs::remove_dir_all(root.parent().expect("the scratch base holds the repo"));
     }
 }
+
+/// The CI budget fixture proves both halves of its contract: the over-budget
+/// mutation trips the rule through `sf verify`, and the repaired snapshot
+/// clears the finding.
+#[cfg(test)]
+mod ci_budget_fixture {
+    use super::*;
+    use crate::checks::Ctx;
+    use crate::policy::FIXTURES_DIR;
+
+    const RULE: &str = "L6.CI_JOBS_STAY_WITHIN_TIME_BUDGET";
+
+    fn fixture_root() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(FIXTURES_DIR)
+            .join(RULE)
+    }
+
+    fn live_findings(root: &Path) -> Vec<crate::finding::Finding> {
+        let policy = Policy::load(root).expect("the fixture policy loads");
+        let catalog = Catalog::builtin().expect("the built-in catalog loads");
+        let files = scan::walk(root, &policy).expect("the fixture repo scans");
+        let ratchet = Ratchet::default();
+        let ctx = Ctx {
+            root,
+            policy: &policy,
+            catalog: &catalog,
+            files: &files,
+            ratchet: &ratchet,
+            changed: None,
+            base: None,
+            today: clock::today(),
+            allow_commands: false,
+            overlay: None,
+        };
+        checks::run_all(&ctx).expect("the fixture checks run")
+    }
+
+    #[test]
+    fn the_fixture_fires_and_its_repair_clears() {
+        let catalog = Catalog::builtin().expect("the built-in catalog loads");
+        let outcome = run_fixture(&fixture_root(), RULE, &catalog, false).expect("the fixture runs");
+        assert!(outcome.fired, "{}", outcome.detail);
+
+        let root = std::env::temp_dir().join(format!("sf-ci-budget-repair-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let factory = root.join(".software-factory");
+        std::fs::create_dir_all(&factory).expect("the repaired fixture directory is created");
+        std::fs::copy(
+            fixture_root().join(".software-factory/policy.yaml"),
+            factory.join("policy.yaml"),
+        )
+        .expect("the fixture policy is copied");
+        std::fs::write(
+            factory.join("ci-timings.json"),
+            r#"{"schema_version":1,"jobs":{"e2e":{"p50_seconds":850}}}"#,
+        )
+        .expect("the repaired snapshot is written");
+        let live: Vec<_> = live_findings(&root)
+            .into_iter()
+            .filter(|finding| finding.rule == RULE)
+            .collect();
+        assert!(live.is_empty(), "the repaired fixture clears: {live:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

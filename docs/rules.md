@@ -77,6 +77,14 @@ benchmark baseline here yet. Wiring `cargo bench` so the check goes green
 without a committed baseline would be a green light measuring nothing, so it
 carries a review date instead. That is what the ratchet is for.
 
+**`L6.CI_JOBS_STAY_WITHIN_TIME_BUDGET` is opt-in and configured here.** This
+repository declares budgets for its three CI jobs in
+`.software-factory/policy.yaml` and commits the p50 snapshot they are measured
+against at `.software-factory/ci-timings.json`. The snapshot is refreshed when
+CI run times are recorded; `sf check` reads only the committed file, so the
+guardrail stays deterministic and offline. Fresh installs leave the rule off
+until a repository chooses its own ceilings.
+
 **The adoption gate's criteria live in a design note, not in `plans/`.**
 `gates.adoption.plan` points at
 [`docs/design/adoption-is-proven-end-to-end.md`](design/adoption-is-proven-end-to-end.md).
@@ -454,6 +462,16 @@ No file in the tree, tracked or new, carries a term denied by tests/private-term
 **Why.** This repository is public and some of the work that drove it is not. A company's name, a colleague's handle, a team's ticket key: each one arrives as an ordinary example, written by somebody who knew exactly what it was, and none looks wrong in review because a realistic example is what a fixture is supposed to look like. Once pushed, a name is in the history, the forks and the pull request refs, where no later commit reaches it, so the only cheap place to stop it is before the commit. The terms are digests, never words, because a published list of what a company is hiding is the leak itself.
 
 **Fix.** Run `cargo test --locked --test private_references` and replace each word it names with a placeholder (`PROJ-` for a ticket, `acme` for a company). If the match is a coincidence, the term is too broad: mark it `"word": true` in tests/private-terms.json rather than excepting the file.
+
+### L6.CI_JOBS_STAY_WITHIN_TIME_BUDGET
+
+**CI jobs stay within their time budget**
+
+Every CI job declared in `ci_budgets` stays within its p50 wall-clock ceiling, its shards stay within the declared median multiplier, and its static suite density stays under the items-per-shard ceiling.
+
+**Why.** Test suites and evidence scenarios accumulate one pull request at a time until a single job dominates PR wall-clock time. Each added scenario costs only seconds, so nobody notices until CI is painful, as when 21 sequential scenarios pushed p50 latency to 18m20s before sharding cut it to 8m32s. A committed timing snapshot turns that growth into a deterministic finding instead of a slow surprise, without requiring live CI API access.
+
+**Fix.** Read the named job or shard in the message, record a fresh timing snapshot, and either shard the slow suite, remove sequential duplication, or declare an explicit per-item or per-job budget override in `ci_budgets` so an intentional long scenario is written down rather than silently tolerated.
 
 ### L6.DEAD_CODE_IS_DETECTED
 

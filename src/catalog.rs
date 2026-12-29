@@ -129,6 +129,9 @@ pub enum CheckKind {
     /// The process that would run the code is the runtime the repository
     /// pinned. Run before every other kind; see `checks::runtime_pin`. L2.
     RuntimePin,
+    /// Declared CI job time budgets, shard balance and static suite density,
+    /// evaluated offline against a committed timing snapshot. L6.
+    CiBudget,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -442,6 +445,10 @@ pub const BUILTIN: &[(&str, &str)] = &[
     (
         "L6/workflows-are-scanned.yaml",
         include_str!("../catalog/L6/workflows-are-scanned.yaml"),
+    ),
+    (
+        "L6/ci-jobs-stay-within-time-budget.yaml",
+        include_str!("../catalog/L6/ci-jobs-stay-within-time-budget.yaml"),
     ),
 ];
 
