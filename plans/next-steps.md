@@ -67,6 +67,10 @@ suite comes last, because it needs both to have something to prove end to end.
 
 | 19 | [Publish prebuilt Windows binary](windows-prebuilt-binary.md) | `release.yml` builds, checksum-verifies, smoke-tests, and publishes `sf-x86_64-pc-windows-msvc.exe` and its `.sha256`, `software-factory.yml` enforces the Windows build and smoke test on every pull request, and `sf verify` and `sf check` are green. |
 
+| 20 | [CI jobs stay within their time budget](ci-jobs-stay-within-time-budget.md) | A repository declaring CI time budgets in its factory policy gets deterministic `sf check` findings when a job's p50 duration, shard imbalance ratio, or items-per-shard density crosses its ceiling, and `sf verify` proves the rule fires and clears on its fixture. |
+
+| 21 | [`sf` shards growing suites on demand](sf-shards-growing-suites-on-demand.md) | `sf shard plan` and `sf shard run` deterministically partition and execute a declared suite with LPT duration balancing (falling back to round-robin), enforce `max_shards`, cover 100% of items without duplicates, and are documented with a dynamic matrix + aggregator workflow template. |
+
 ## Parked
 
 Nothing is parked. Rule packs waited on version-conditional activation, which
