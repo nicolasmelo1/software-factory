@@ -1,6 +1,6 @@
 ---
 sources:
-  - { id: S1, kind: reference, ref: "https://github.com/nicolasmelo1/amy/pull/319", said: "30 days of CI telemetry on amy showed p50 PR wall-clock at 18m20s (p90 22m56s) because 21 sequential e2e scenarios ran in one job and Node compatibility ran sequentially after build; sharding e2e and parallelizing Node compatibility cut wall-clock to 8m32s (-53%)" }
+  - { id: S1, kind: reference, ref: "https://github.com/nicolasmelo1/amy/pull/319", said: "30 days of amy CI telemetry showed p50 PR wall-clock at 18m20s from 21 sequential e2e scenarios and serial Node compatibility; sharding e2e and parallelizing Node cut wall-clock to 8m32s (-53%)" }
   - { id: S2, kind: code, ref: "catalog/", said: "software-factory enforces structural, lock, evidence, and workflow guardrails via declarative catalog rules and sf check" }
   - { id: S3, kind: code, ref: "src/", said: "sf check evaluates rules deterministically offline from repository state and committed artifacts rather than requiring live network access during PR checks" }
 touches:
@@ -17,10 +17,16 @@ touches:
   - plans/next-steps.md
 criteria:
   - { id: A1, statement: "A repository can declare CI job time budgets (e.g., max p50 wall-clock duration and max shard imbalance ratio) in its factory policy without requiring live GitHub API calls during offline sf check", proof: "test:tests/ci_budget.rs", sources: [S1, S2, S3] }
-  - { id: A2, statement: "sf check reports a finding naming the offending job or shard, its measured p50 duration, and the declared budget when a committed CI timing snapshot exceeds the budget or when one shard is more than the configured multiplier slower than the median shard", proof: "test:tests/ci_budget.rs", sources: [S1, S2] }
+  - { id: A2, statement: "sf check names the offending job or shard, its p50 duration, and the budget when a committed timing snapshot exceeds the ceiling or when one shard exceeds the median multiplier", proof: "test:tests/ci_budget.rs", sources: [S1, S2] }
   - { id: A3, statement: "sf check also flags static fan-out debt when a sharded job's item-to-shard ratio exceeds a declared ceiling (for example, more than N scenarios per shard) even before new telemetry is recorded", proof: "test:tests/ci_budget.rs", sources: [S1, S2] }
   - { id: A4, statement: "sf verify proves the rule fires on a synthetic over-budget or imbalanced fixture and clears on its repair", proof: "test:tests/ci_budget.rs", sources: [S2] }
-crosses: []
+crosses:
+  - { mechanism: catalog, answer: works, proof: "test:tests/ci_budget.rs (A1-A3): adds the new L6 CI time-budget rule to the catalog and locks it in catalog.lock.json" }
+  - { mechanism: policy-merge, answer: works, proof: "test:tests/ci_budget.rs (A1): policy CI budget fields merge cleanly with defaults when omitted" }
+  - { mechanism: mutation-fixtures, answer: works, proof: "test:tests/ci_budget.rs (A4): sf verify proves the rule fires on an over-budget fixture and clears on repair" }
+  - { mechanism: inertness, answer: works, proof: "test:tests/ci_budget.rs (A2-A3): rule activates only when ci_budgets is configured and emits real findings when violated" }
+  - { mechanism: overlay, answer: n/a, why: "CI time budgets are opt-in per-repository policy fields; overlay runs without policy skip the rule" }
+  - { mechanism: generated-docs, answer: works, proof: "`sf docs --check` after adding the new L6 rule to docs/rules.md" }
 guarantee:
   - { holds: "a repository that declares a CI time budget cannot silently accumulate sequential test growth or severe shard imbalance without sf check naming the job, the measured duration, and the ceiling it crossed", not_against: "transient GitHub Actions runner queue spikes that do not move the p50 execution duration" }
 failures:
@@ -30,7 +36,7 @@ cut:
   - "Automatic rewriting of .github/workflows/*.yml: workflow edits stay deliberate and human-reviewed under L2.FACTORY_CONFIG_IS_LOCKED"
   - "Automatic sharding execution: covered in the follow-up plan (sf-shards-growing-suites-on-demand.md) which reuses the timing schema introduced here"
   - "Runner billing optimization across OS multipliers (macOS/Windows): out of scope for the first budget rule"
-exit: "A repository declaring CI time budgets in its factory policy gets deterministic sf check findings when a job's p50 duration, shard imbalance ratio, or items-per-shard density crosses its ceiling, and sf verify proves the rule fires and clears on its fixture"
+exit: "A repository declaring CI time budgets gets deterministic sf check findings when job p50 duration, shard imbalance, or items-per-shard density crosses its ceiling, and sf verify proves the rule fires and clears"
 ---
 # CI jobs stay within their time budget
 

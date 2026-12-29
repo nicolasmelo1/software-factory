@@ -18,7 +18,10 @@ criteria:
   - { id: A2, statement: "When timing data is present, `sf shard plan` assigns items using longest-processing-time-first (LPT) bin-packing so heavy scenarios are isolated and total wall-clock across shards is minimized; without timing data, it falls back to deterministic round-robin", proof: "test:tests/shard.rs", sources: [S1, S2] }
   - { id: A3, statement: "`sf shard run --shard <k>/<n>` executes the exact items assigned to shard k with per-item timing output and fails fast on the first non-zero exit code, replacing per-repository custom sharding scripts", proof: "test:tests/shard.rs", sources: [S1, S3] }
   - { id: A4, statement: "Every shard plan covers 100% of declared suite items with zero duplicates and zero omissions, and pairs with a stable aggregator job template so repository rulesets never break when shard count scales up or down", proof: "test:tests/shard.rs", sources: [S1] }
-crosses: []
+crosses:
+  - { mechanism: policy-merge, answer: works, proof: "test:tests/shard.rs (A1): shard suite manifest and max_shards fields merge cleanly with default empty policy" }
+  - { mechanism: generated-docs, answer: works, proof: "`sf docs --check` after documenting `sf shard` in docs/reference/cli.md and policy.md" }
+  - { mechanism: commands, answer: works, proof: "test:tests/shard.rs (A1, A3): registers `sf shard plan` and `sf shard run` in src/main.rs so prose names real commands" }
 guarantee:
   - { holds: "a repository that opts into `sf shard` scales its parallel CI matrix automatically as scenarios grow—up to its declared max_shards cap—without editing workflow YAML, breaking required status checks, or dropping any scenario", not_against: "splitting a single monolithic scenario internally across multiple runners" }
 failures:
@@ -27,7 +30,7 @@ failures:
 cut:
   - "Mutating .github/workflows/*.yml automatically in place: dynamic GitHub Actions matrices (`fromJSON(...)`) achieve automatic scaling without touching hash-locked workflow files"
   - "Cross-host distributed test execution inside a single test file: sharding operates at the declared item/file/scenario level"
-exit: "`sf shard plan` and `sf shard run` deterministically partition and execute a declared suite with LPT duration balancing (falling back to round-robin), enforce max_shards, cover 100% of items without duplicates, and are documented with a dynamic matrix + aggregator workflow template"
+exit: "`sf shard plan` and `sf shard run` partition and execute a declared suite with LPT duration balancing (or round-robin fallback), enforce max_shards, cover all items once, and document a dynamic matrix + aggregator template"
 ---
 # `sf` shards growing suites on demand
 
