@@ -4,11 +4,14 @@ sources:
   - { id: S2, kind: reference, ref: "plans/ci-jobs-stay-within-time-budget.md", said: "the CI time-budget guardrail introduces a committed timing snapshot schema per job/item that can also drive duration-aware shard planning" }
   - { id: S3, kind: code, ref: "src/", said: "sf provides deterministic CLI subcommands that CI workflows can invoke directly" }
 touches:
-  - src/**
-  - tests/**
-  - templates/**
-  - docs/**
-  - .software-factory/**
+  - src/shard.rs
+  - src/main.rs
+  - src/policy.rs
+  - src/docs.rs
+  - tests/shard.rs
+  - docs/reference/cli.md
+  - docs/reference/policy.md
+  - docs/reference/templates.md
   - plans/next-steps.md
 criteria:
   - { id: A1, statement: "sf provides an opt-in sharding subcommand (e.g., `sf shard plan`) that reads a declared suite manifest and optional timing snapshot, computes a dynamic shard count bounded by a configured max_shards ceiling, and emits a GitHub Actions matrix JSON payload", proof: "test:tests/shard.rs", sources: [S1, S2, S3] }

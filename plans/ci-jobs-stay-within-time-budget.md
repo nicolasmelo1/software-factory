@@ -4,11 +4,16 @@ sources:
   - { id: S2, kind: code, ref: "catalog/", said: "software-factory enforces structural, lock, evidence, and workflow guardrails via declarative catalog rules and sf check" }
   - { id: S3, kind: code, ref: "src/", said: "sf check evaluates rules deterministically offline from repository state and committed artifacts rather than requiring live network access during PR checks" }
 touches:
-  - catalog/**
-  - src/**
-  - tests/**
-  - docs/**
-  - .software-factory/**
+  - catalog/L6/ci-jobs-stay-within-time-budget.yaml
+  - src/checks/ci_budget.rs
+  - src/checks/mod.rs
+  - src/policy.rs
+  - src/catalog.rs
+  - src/verify.rs
+  - tests/ci_budget.rs
+  - docs/rules.md
+  - docs/reference/policy.md
+  - .software-factory/catalog.lock.json
   - plans/next-steps.md
 criteria:
   - { id: A1, statement: "A repository can declare CI job time budgets (e.g., max p50 wall-clock duration and max shard imbalance ratio) in its factory policy without requiring live GitHub API calls during offline sf check", proof: "test:tests/ci_budget.rs", sources: [S1, S2, S3] }
