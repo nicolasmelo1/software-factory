@@ -274,6 +274,135 @@ fn a_shard_override_ceiling_is_applied_separately_from_imbalance() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A declared override is a budget too: its target must have a measurement in
+/// the snapshot, and an allow_imbalance exception needs a real shard target.
+#[test]
+fn a_declared_override_requires_its_target_measurement() {
+    let root = scratch("override-missing");
+    write(
+        &root,
+        ".software-factory/policy.yaml",
+        &policy(
+            "    options:\n      ci_budgets:\n        e2e:\n          max_p50_seconds: 900\n          overrides:\n            shard-1:\n              max_p50_seconds: 600\n",
+        ),
+    );
+    write(
+        &root,
+        ".software-factory/ci-timings.json",
+        &json!({
+            "schema_version": 1,
+            "jobs": {"e2e": {"p50_seconds": 500, "shards": {"shard-2": 300, "shard-3": 300}}}
+        })
+        .to_string(),
+    );
+    let missing = check(&root);
+    let output = text(&missing);
+    assert_eq!(missing.status.code(), Some(1), "{output}");
+    assert!(output.contains("shard-1"), "names the override target: {output}");
+    assert!(output.contains("600s"), "names the override ceiling: {output}");
+    assert!(
+        output.contains("no measurement"),
+        "names the missing measurement: {output}"
+    );
+
+    write(
+        &root,
+        ".software-factory/ci-timings.json",
+        &json!({
+            "schema_version": 1,
+            "jobs": {"e2e": {"p50_seconds": 500, "shards": {
+                "shard-1": 550, "shard-2": 300, "shard-3": 300
+            }}}
+        })
+        .to_string(),
+    );
+    let repaired = check(&root);
+    assert!(
+        repaired.status.success(),
+        "the measured override target clears: {}",
+        text(&repaired)
+    );
+
+    write(
+        &root,
+        ".software-factory/policy.yaml",
+        &policy(
+            "    options:\n      ci_budgets:\n        e2e:\n          max_shard_imbalance: 1.5\n          overrides:\n            shard-9:\n              allow_imbalance: true\n",
+        ),
+    );
+    write(
+        &root,
+        ".software-factory/ci-timings.json",
+        &json!({
+            "schema_version": 1,
+            "jobs": {"e2e": {"p50_seconds": 500, "shards": {"shard-2": 300, "shard-3": 300}}}
+        })
+        .to_string(),
+    );
+    let unknown = check(&root);
+    let output = text(&unknown);
+    assert_eq!(unknown.status.code(), Some(1), "{output}");
+    assert!(
+        output.contains("shard-9") && output.contains("allow_imbalance"),
+        "an exception with no target is named: {output}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A repair cannot escape the scratch copy through absolute or `..` paths.
+#[test]
+fn a_repair_cannot_write_outside_the_fixture_copy() {
+    let root = scratch("escape");
+    write(
+        &root,
+        ".software-factory/policy.yaml",
+        &policy("    options:\n      ci_budgets:\n        e2e:\n          max_p50_seconds: 900\n"),
+    );
+    let fixture = root.join(".software-factory/mutations").join(RULE);
+    write(
+        &fixture,
+        ".software-factory/policy.yaml",
+        &policy("    options:\n      ci_budgets:\n        e2e:\n          max_p50_seconds: 900\n"),
+    );
+    write(
+        &fixture,
+        ".software-factory/ci-timings.json",
+        &json!({"schema_version": 1, "jobs": {"e2e": {"p50_seconds": 1100}}}).to_string(),
+    );
+    let outside = root.join(".software-factory/mutations/outside.txt");
+    write(&root, ".software-factory/mutations/outside.txt", "untouched");
+    let escape = json!({"../outside.txt": "tampered"}).to_string();
+    write(&fixture, ".repair.json", &escape);
+    let verified = verify(&root);
+    let output = text(&verified);
+    assert_eq!(verified.status.code(), Some(1), "{output}");
+    assert!(
+        output.contains("not a relative path"),
+        "names the unsafe repair path: {output}"
+    );
+    assert_eq!(
+        fs::read_to_string(&outside).expect("outside sentinel is readable"),
+        "untouched",
+        "the escape path left the external file alone"
+    );
+
+    let absolute = root.join("absolute.txt");
+    let absolute_repair = json!({
+        absolute.to_string_lossy().to_string(): "tampered"
+    })
+    .to_string();
+    write(&fixture, ".repair.json", &absolute_repair);
+    let verified = verify(&root);
+    let output = text(&verified);
+    assert_eq!(verified.status.code(), Some(1), "{output}");
+    assert!(
+        output.contains("not a relative path"),
+        "rejects an absolute repair path: {output}"
+    );
+    assert!(!absolute.exists(), "the absolute path was never written");
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// The refresh procedure is reproducible: the script computes p50 durations
 /// from recent runs and records the sampling window instead of a bare number.
 #[cfg(unix)]
@@ -429,6 +558,37 @@ fn verify_proves_the_fixture_fires_and_the_repair_clears() {
     assert!(
         output.contains("repair did not clear"),
         "verify proves the repair clears too: {output}"
+    );
+
+    let budget_policy = policy(
+        "    options:\n      ci_budgets:\n        e2e:\n          max_p50_seconds: 900\n",
+    );
+    let disabled_repair = json!({
+        ".software-factory/policy.yaml": budget_policy.replace("enabled: true", "enabled: false")
+    })
+    .to_string();
+    write(&fixture, ".repair.json", &disabled_repair);
+    let disabled_verify = verify(&root);
+    let output = text(&disabled_verify);
+    assert_eq!(disabled_verify.status.code(), Some(1), "{output}");
+    assert!(
+        output.contains("disabled rule"),
+        "disabling the rule is not a repair: {output}"
+    );
+
+    let raised_repair = json!({
+        ".software-factory/policy.yaml": policy(
+            "    options:\n      ci_budgets:\n        e2e:\n          max_p50_seconds: 9000\n"
+        )
+    })
+    .to_string();
+    write(&fixture, ".repair.json", &raised_repair);
+    let raised_verify = verify(&root);
+    let output = text(&raised_verify);
+    assert_eq!(raised_verify.status.code(), Some(1), "{output}");
+    assert!(
+        output.contains("max_p50_seconds"),
+        "raising the budget is not a repair: {output}"
     );
 
     let good_repair = json!({

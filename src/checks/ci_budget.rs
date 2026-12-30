@@ -6,7 +6,7 @@
 use super::Ctx;
 use crate::catalog::Rule;
 use crate::finding::Finding;
-use crate::policy::{CiBudget, Options, POLICY_PATH};
+use crate::policy::{CiBudget, CiBudgetOverride, Options, POLICY_PATH};
 use anyhow::Result;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -158,6 +158,7 @@ fn missing_required_findings(
     findings.extend(missing_p50_finding(rule, job, budget, timing, path));
     findings.extend(missing_shards_finding(rule, job, budget, timing, path));
     findings.extend(missing_density_finding(rule, job, budget, timing, path));
+    findings.extend(missing_override_findings(rule, job, budget, timing, path));
     findings
 }
 
@@ -241,6 +242,89 @@ fn missing_density_finding(
         .expected("declared `items` and `shards` in policy or the timing snapshot")
         .actual("missing from both".to_string()),
     )
+}
+
+fn missing_override_findings(
+    rule: &Rule,
+    job: &str,
+    budget: &CiBudget,
+    timing: Option<&JobTiming>,
+    path: &str,
+) -> Vec<Finding> {
+    budget
+        .overrides
+        .iter()
+        .filter_map(|(name, entry)| {
+            override_missing_finding(rule, job, name, entry, timing, path)
+        })
+        .collect()
+}
+
+fn override_missing_finding(
+    rule: &Rule,
+    job: &str,
+    name: &str,
+    entry: &CiBudgetOverride,
+    timing: Option<&JobTiming>,
+    path: &str,
+) -> Option<Finding> {
+    if entry.max_p50_seconds.is_none() && !entry.allow_imbalance {
+        return None;
+    }
+    if let Some(ceiling) = entry.max_p50_seconds
+        && !override_has_p50(timing, name)
+    {
+        return Some(
+            Finding::new(
+                &rule.id,
+                rule.severity,
+                path,
+                format!("missing-override-p50:{job}:{name}"),
+                format!(
+                    "override `{name}` in CI job `{job}` declares a p50 ceiling of {}s but timing snapshot `{path}` has no measurement for it",
+                    fmt_secs(ceiling)
+                ),
+            )
+            .expected(format!("a recorded p50 for `{name}`"))
+            .actual("missing from the timing snapshot".to_string()),
+        );
+    }
+    if entry.allow_imbalance && !override_has_shard_target(timing, name) {
+        return Some(
+            Finding::new(
+                &rule.id,
+                rule.severity,
+                path,
+                format!("missing-override-target:{job}:{name}"),
+                format!(
+                    "override `{name}` in CI job `{job}` sets `allow_imbalance` but timing snapshot `{path}` has no shard or sharded item named `{name}`"
+                ),
+            )
+            .expected("a recorded shard name or sharded item for the override")
+            .actual("missing from the timing snapshot".to_string()),
+        );
+    }
+    None
+}
+
+fn override_has_p50(timing: Option<&JobTiming>, name: &str) -> bool {
+    timing.is_some_and(|timing| {
+        timing.shards.contains_key(name)
+            || timing
+                .items
+                .iter()
+                .any(|item| item.name == name && item.p50_seconds.is_some())
+    })
+}
+
+fn override_has_shard_target(timing: Option<&JobTiming>, name: &str) -> bool {
+    timing.is_some_and(|timing| {
+        timing.shards.contains_key(name)
+            || timing
+                .items
+                .iter()
+                .any(|item| item.name == name && item.shard.is_some())
+    })
 }
 
 fn density_counts(budget: &CiBudget, timing: Option<&JobTiming>) -> Option<(usize, usize)> {

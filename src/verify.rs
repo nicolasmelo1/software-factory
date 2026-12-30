@@ -167,6 +167,16 @@ fn repair_check(
     }
     let overlays: std::collections::BTreeMap<String, String> =
         serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    let mut targets: Vec<(std::path::PathBuf, &String)> = Vec::new();
+    for (rel, body) in &overlays {
+        let Some(relative) = safe_repair_path(rel) else {
+            return Ok(RepairOutcome::Failed(format!(
+                "the repair path `{rel}` is not a relative path inside the fixture copy"
+            )));
+        };
+        targets.push((relative, body));
+    }
+    let before = Policy::load(fixture_root)?;
     let scratch = std::env::temp_dir().join(format!(
         "sf-repair-{}-{}",
         std::process::id(),
@@ -174,7 +184,7 @@ fn repair_check(
     ));
     let _ = std::fs::remove_dir_all(&scratch);
     copy_tree(fixture_root, &scratch)?;
-    for (rel, body) in &overlays {
+    for (rel, body) in &targets {
         let target = scratch.join(rel);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
@@ -182,16 +192,20 @@ fn repair_check(
         std::fs::write(target, body)?;
     }
     let outcome = match fixture_findings(&scratch, rule_id, allow_commands) {
-        Ok((findings, _, _)) => {
-            let hits: Vec<_> = findings.iter().filter(|f| f.rule == rule_id).collect();
-            if hits.is_empty() {
-                RepairOutcome::Cleared
+        Ok((findings, catalog, policy)) => {
+            if let Some(detail) = weakened_repair(&before, &policy, &catalog, rule_id) {
+                RepairOutcome::Failed(detail)
             } else {
-                RepairOutcome::Failed(format!(
-                    "the repair did not clear the rule: {} finding(s): {}",
-                    hits.len(),
-                    hits[0].message
-                ))
+                let hits: Vec<_> = findings.iter().filter(|f| f.rule == rule_id).collect();
+                if hits.is_empty() {
+                    RepairOutcome::Cleared
+                } else {
+                    RepairOutcome::Failed(format!(
+                        "the repair did not clear the rule: {} finding(s): {}",
+                        hits.len(),
+                        hits[0].message
+                    ))
+                }
             }
         }
         Err(e) => RepairOutcome::Failed(format!(
@@ -200,6 +214,85 @@ fn repair_check(
     };
     let _ = std::fs::remove_dir_all(&scratch);
     Ok(outcome)
+}
+
+/// A repair path must stay inside the scratch copy: no absolute paths, no
+/// parent traversal, no Windows prefixes.
+fn safe_repair_path(rel: &str) -> Option<std::path::PathBuf> {
+    let path = Path::new(rel);
+    if rel.is_empty() {
+        return None;
+    }
+    let mut normal = Vec::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Normal(part) => normal.push(part),
+            _ => return None,
+        }
+    }
+    (!normal.is_empty()).then(|| normal.iter().copied().collect())
+}
+
+/// A repair that disables or weakens the rule proves silence, not a fix.
+fn weakened_repair(
+    before: &Policy,
+    after: &Policy,
+    catalog: &Catalog,
+    rule_id: &str,
+) -> Option<String> {
+    if !after.any_instance_enabled(rule_id) {
+        return Some(format!(
+            "the repair disabled rule `{rule_id}` instead of clearing its finding"
+        ));
+    }
+    let before_keys: std::collections::BTreeSet<&String> = before
+        .rules
+        .keys()
+        .filter(|key| crate::policy::base_rule_id(key) == rule_id)
+        .collect();
+    let after_keys: std::collections::BTreeSet<&String> = after
+        .rules
+        .keys()
+        .filter(|key| crate::policy::base_rule_id(key) == rule_id)
+        .collect();
+    if before_keys != after_keys {
+        return Some(format!(
+            "the repair changed the policy instances of rule `{rule_id}` instead of clearing its finding"
+        ));
+    }
+    for key in before_keys {
+        let previous = before.rules.get(key)?;
+        let current = after.rules.get(key)?;
+        if !same_when(&previous.when, &current.when) {
+            return Some(format!(
+                "the repair changed the activation condition of `{key}` instead of clearing its finding"
+            ));
+        }
+        let weakenings =
+            checks::tightening::rule_weakenings(catalog, key, previous, current);
+        if let Some(finding) = weakenings.first() {
+            return Some(format!(
+                "the repair weakened the rule instead of clearing its finding: {}",
+                finding.message
+            ));
+        }
+    }
+    None
+}
+
+fn same_when(
+    before: &Option<crate::policy::When>,
+    after: &Option<crate::policy::When>,
+) -> bool {
+    match (before, after) {
+        (None, None) => true,
+        (Some(before), Some(after)) => {
+            before.dependency == after.dependency
+                && before.manifest == after.manifest
+                && before.version == after.version
+        }
+        _ => false,
+    }
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {

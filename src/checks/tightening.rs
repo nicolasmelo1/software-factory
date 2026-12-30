@@ -237,6 +237,20 @@ fn rule_findings(
     findings
 }
 
+/// Weakenings a rule's policy settings gained between two versions, through
+/// the same comparator `L2.POLICY_ONLY_TIGHTENS` uses.
+pub fn rule_weakenings(
+    catalog: &crate::catalog::Catalog,
+    id: &str,
+    previous: &crate::policy::RuleSetting,
+    current: &crate::policy::RuleSetting,
+) -> Vec<Finding> {
+    let Some(rule) = catalog.get(crate::policy::base_rule_id(id)) else {
+        return Vec::new();
+    };
+    rule_findings(rule, catalog, crate::policy::merge, id, previous, current)
+}
+
 /// What CI time budgets lose: a job removed, a ceiling raised or removed, or
 /// a new per-item/per-shard exception. Lowering a ceiling or dropping an
 /// exception is tightening and passes silently.
