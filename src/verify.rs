@@ -55,19 +55,66 @@ fn run_fixture(
     catalog: &Catalog,
     allow_commands: bool,
 ) -> Result<Outcome> {
-    let policy = match Policy::load(fixture_root) {
-        Ok(p) => p,
-        Err(e) => {
-            return Ok(Outcome {
-                rule: rule_id.to_string(),
-                fired: false,
-                detail: format!("fixture policy could not be loaded: {e}"),
-            });
-        }
+    let _ = catalog;
+    let (findings, fixture_catalog, policy) =
+        match fixture_findings(fixture_root, rule_id, allow_commands) {
+            Ok(pair) => pair,
+            Err(e) => {
+                return Ok(Outcome {
+                    rule: rule_id.to_string(),
+                    fired: false,
+                    detail: format!("fixture could not be evaluated: {e}"),
+                });
+            }
+        };
+    let hits: Vec<_> = findings.iter().filter(|f| f.rule == rule_id).collect();
+    if hits.is_empty() {
+        return Ok(Outcome {
+            rule: rule_id.to_string(),
+            fired: false,
+            detail: gated_off(&policy, fixture_root, rule_id)?
+                .unwrap_or_else(|| "the mutation did not trip the rule".to_string()),
+        });
+    }
+    // A rule that carries a query per language passes here if *any* of them
+    // fires, which would let three broken queries hide behind one working one.
+    // Every language the rule claims has to be shown tripping it.
+    if let Some(missing) = untested_languages(&fixture_catalog, rule_id, &hits) {
+        return Ok(Outcome {
+            rule: rule_id.to_string(),
+            fired: false,
+            detail: format!("fires in some languages but the fixture never trips it in: {missing}"),
+        });
+    }
+    let (repair_cleared, failed_repair) = match repair_check(fixture_root, rule_id, allow_commands)?
+    {
+        RepairOutcome::NoRepair => (false, None),
+        RepairOutcome::Cleared => (true, None),
+        RepairOutcome::Failed(detail) => (false, Some(detail)),
     };
+    if let Some(detail) = failed_repair {
+        return Ok(Outcome {
+            rule: rule_id.to_string(),
+            fired: false,
+            detail,
+        });
+    }
+    let suffix = if repair_cleared { "; repair clears" } else { "" };
+    Ok(Outcome {
+        rule: rule_id.to_string(),
+        fired: true,
+        detail: format!("{} finding(s): {}{suffix}", hits.len(), hits[0].message),
+    })
+}
+
+fn fixture_findings(
+    fixture_root: &Path,
+    rule_id: &str,
+    allow_commands: bool,
+) -> Result<(Vec<crate::finding::Finding>, Catalog, Policy)> {
+    let policy = Policy::load(fixture_root)?;
     let mut fixture_catalog = Catalog::builtin()?;
     fixture_catalog.extend_from_dir(&fixture_root.join(crate::policy::RULES_DIR))?;
-    let _ = catalog;
     let files = scan::walk(fixture_root, &policy)?;
     // The ratchet is deliberately ignored here except where the fixture is
     // *about* the ratchet: a frozen entry must never hide a mutation.
@@ -89,30 +136,84 @@ fn run_fixture(
         overlay: None,
     };
     let findings = checks::run_all(&ctx)?;
-    let hits: Vec<_> = findings.iter().filter(|f| f.rule == rule_id).collect();
-    if hits.is_empty() {
-        return Ok(Outcome {
-            rule: rule_id.to_string(),
-            fired: false,
-            detail: gated_off(&policy, fixture_root, rule_id)?
-                .unwrap_or_else(|| "the mutation did not trip the rule".to_string()),
-        });
+    Ok((findings, fixture_catalog, policy))
+}
+
+/// What a fixture's repair check found.
+enum RepairOutcome {
+    NoRepair,
+    Cleared,
+    Failed(String),
+}
+
+/// Prove the fixture's repair clears the rule. A rule with a built-in repair
+/// must carry one on disk; a fixture with `.repair.json` is checked whether or
+/// not its rule is built in.
+fn repair_check(
+    fixture_root: &Path,
+    rule_id: &str,
+    allow_commands: bool,
+) -> Result<RepairOutcome> {
+    let path = fixture_root.join(crate::fixtures::REPAIR_FILE);
+    if !path.exists() {
+        if crate::fixtures::repair_for(rule_id).is_some() {
+            return Ok(RepairOutcome::Failed(format!(
+                "the fixture carries no repair at {}/{}",
+                crate::policy::FIXTURES_DIR,
+                rule_id
+            )));
+        }
+        return Ok(RepairOutcome::NoRepair);
     }
-    // A rule that carries a query per language passes here if *any* of them
-    // fires, which would let three broken queries hide behind one working one.
-    // Every language the rule claims has to be shown tripping it.
-    if let Some(missing) = untested_languages(&fixture_catalog, rule_id, &hits) {
-        return Ok(Outcome {
-            rule: rule_id.to_string(),
-            fired: false,
-            detail: format!("fires in some languages but the fixture never trips it in: {missing}"),
-        });
+    let overlays: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    let scratch = std::env::temp_dir().join(format!(
+        "sf-repair-{}-{}",
+        std::process::id(),
+        rule_id.replace('.', "-")
+    ));
+    let _ = std::fs::remove_dir_all(&scratch);
+    copy_tree(fixture_root, &scratch)?;
+    for (rel, body) in &overlays {
+        let target = scratch.join(rel);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(target, body)?;
     }
-    Ok(Outcome {
-        rule: rule_id.to_string(),
-        fired: true,
-        detail: format!("{} finding(s): {}", hits.len(), hits[0].message),
-    })
+    let outcome = match fixture_findings(&scratch, rule_id, allow_commands) {
+        Ok((findings, _, _)) => {
+            let hits: Vec<_> = findings.iter().filter(|f| f.rule == rule_id).collect();
+            if hits.is_empty() {
+                RepairOutcome::Cleared
+            } else {
+                RepairOutcome::Failed(format!(
+                    "the repair did not clear the rule: {} finding(s): {}",
+                    hits.len(),
+                    hits[0].message
+                ))
+            }
+        }
+        Err(e) => RepairOutcome::Failed(format!(
+            "the repaired fixture could not be evaluated: {e}"
+        )),
+    };
+    let _ = std::fs::remove_dir_all(&scratch);
+    Ok(outcome)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if entry.file_type()?.is_file() {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
 }
 
 /// Why nothing fired, when the reason is that every enabled instance of the

@@ -13,10 +13,10 @@
 use super::Ctx;
 use crate::catalog::Rule;
 use crate::finding::Finding;
-use crate::policy::{Options, POLICY_PATH, Policy, RATCHET_PATH};
+use crate::policy::{CiBudget, Options, POLICY_PATH, Policy, RATCHET_PATH};
 use crate::ratchet::Ratchet;
 use anyhow::Result;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 
 /// The previous policy and ratchet, from git or from a checked-in baseline.
@@ -233,7 +233,144 @@ fn rule_findings(
         }
     }
     findings.extend(declaration_findings(rule, id, &was, &now));
+    findings.extend(budget_findings(rule, id, &was, &now));
     findings
+}
+
+/// What CI time budgets lose: a job removed, a ceiling raised or removed, or
+/// a new per-item/per-shard exception. Lowering a ceiling or dropping an
+/// exception is tightening and passes silently.
+fn budget_findings(rule: &Rule, id: &str, was: &Size, now: &Size) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (job, before) in &was.ci_budgets {
+        let Some(after) = now.ci_budgets.get(job) else {
+            findings.push(weakened(
+                rule,
+                &format!("ci-budget-removed:{id}:{job}"),
+                format!("{id} removed the CI time budget for job `{job}`"),
+                format!("a budget for `{job}`"),
+                "removed".to_string(),
+            ));
+            continue;
+        };
+        findings.extend(budget_limit_findings(rule, id, job, before, after));
+        findings.extend(override_findings(rule, id, job, before, after));
+    }
+    findings
+}
+
+fn budget_limit_findings(
+    rule: &Rule,
+    id: &str,
+    job: &str,
+    before: &CiBudget,
+    after: &CiBudget,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (field, was, now) in [
+        (
+            "max_p50_seconds",
+            before.max_p50_seconds,
+            after.max_p50_seconds,
+        ),
+        (
+            "max_shard_imbalance",
+            before.max_shard_imbalance,
+            after.max_shard_imbalance,
+        ),
+        (
+            "max_items_per_shard",
+            before.max_items_per_shard,
+            after.max_items_per_shard,
+        ),
+    ] {
+        let Some(was) = was else { continue };
+        if now.is_none_or(|now| now > was) {
+            findings.push(weakened(
+                rule,
+                &format!("ci-budget-raised:{id}:{job}:{field}"),
+                format!("{id} raised or removed `{field}` for CI job `{job}`"),
+                was.to_string(),
+                now.map_or("none".to_string(), |value| value.to_string()),
+            ));
+        }
+    }
+    findings
+}
+
+fn override_findings(
+    rule: &Rule,
+    id: &str,
+    job: &str,
+    before: &CiBudget,
+    after: &CiBudget,
+) -> Vec<Finding> {
+    let mut names: BTreeSet<&str> = before.overrides.keys().map(String::as_str).collect();
+    names.extend(after.overrides.keys().map(String::as_str));
+    let mut findings = Vec::new();
+    for name in names {
+        findings.extend(override_ceiling_finding(rule, id, job, name, before, after));
+        findings.extend(override_exception_finding(rule, id, job, name, before, after));
+    }
+    findings
+}
+
+fn override_ceiling_finding(
+    rule: &Rule,
+    id: &str,
+    job: &str,
+    name: &str,
+    before: &CiBudget,
+    after: &CiBudget,
+) -> Option<Finding> {
+    let was = effective_ceiling(before, name)?;
+    let now = effective_ceiling(after, name);
+    if now.is_some_and(|now| now <= was) {
+        return None;
+    }
+    Some(weakened(
+        rule,
+        &format!("ci-budget-override-raised:{id}:{job}:{name}"),
+        format!("{id} raised or removed the p50 ceiling override for `{name}` in CI job `{job}`"),
+        was.to_string(),
+        now.map_or("none".to_string(), |value| value.to_string()),
+    ))
+}
+
+fn override_exception_finding(
+    rule: &Rule,
+    id: &str,
+    job: &str,
+    name: &str,
+    before: &CiBudget,
+    after: &CiBudget,
+) -> Option<Finding> {
+    let was = before
+        .overrides
+        .get(name)
+        .is_some_and(|entry| entry.allow_imbalance);
+    let now = after
+        .overrides
+        .get(name)
+        .is_some_and(|entry| entry.allow_imbalance);
+    if was || !now {
+        return None;
+    }
+    Some(weakened(
+        rule,
+        &format!("ci-budget-exception-added:{id}:{job}:{name}"),
+        format!("{id} added an imbalance exception for `{name}` in CI job `{job}`"),
+        "no exception".to_string(),
+        "allow_imbalance: true".to_string(),
+    ))
+}
+
+fn effective_ceiling(budget: &CiBudget, name: &str) -> Option<f64> {
+    budget
+        .overrides
+        .get(name)
+        .and_then(|entry| entry.max_p50_seconds)
+        .or(budget.max_p50_seconds)
 }
 
 /// What a plan declaration's options lose: a ceiling raised or removed, a
@@ -403,6 +540,7 @@ struct Size {
     /// Pattern sets rather than counts: see `declaration_findings`.
     incidental: BTreeSet<String>,
     delivered: BTreeSet<String>,
+    ci_budgets: BTreeMap<String, CiBudget>,
 }
 
 /// The counts that decide direction, computed on the options a rule will
@@ -438,6 +576,7 @@ fn effective_size(
         mechanisms: options.mechanisms,
         incidental: options.incidental.into_iter().collect(),
         delivered: options.delivered.into_iter().collect(),
+        ci_budgets: options.ci_budgets,
     }
 }
 
@@ -577,6 +716,53 @@ mod tests {
             )
             .is_empty(),
             "tightening every declaration option is silent"
+        );
+    }
+
+    #[test]
+    fn loosening_ci_budgets_is_a_weakening_and_tightening_is_silent() {
+        let catalog = Catalog::builtin().expect("the shipped catalog loads");
+        let rule = catalog
+            .get("L2.POLICY_ONLY_TIGHTENS")
+            .expect("the rule ships");
+        let id = "L6.CI_JOBS_STAY_WITHIN_TIME_BUDGET";
+        let keys = |was: &str, now: &str| {
+            let was: RuleSetting = serde_yaml::from_str(was).expect("parses");
+            let now: RuleSetting = serde_yaml::from_str(now).expect("parses");
+            let mut keys: Vec<_> =
+                rule_findings(rule, &catalog, crate::policy::merge, id, &was, &now)
+                    .into_iter()
+                    .map(|finding| finding.key)
+                    .collect();
+            keys.sort();
+            keys
+        };
+        let previous = "enabled: true\noptions:\n  ci_budgets:\n    e2e:\n      max_p50_seconds: 900\n      max_shard_imbalance: 1.5\n      max_items_per_shard: 4\n    unit:\n      max_p50_seconds: 120\n";
+        let raised = "enabled: true\noptions:\n  ci_budgets:\n    e2e:\n      max_p50_seconds: 9000\n      max_items_per_shard: 8\n";
+        let mut expected = vec![
+            format!("ci-budget-raised:{id}:e2e:max_items_per_shard"),
+            format!("ci-budget-raised:{id}:e2e:max_p50_seconds"),
+            format!("ci-budget-raised:{id}:e2e:max_shard_imbalance"),
+            format!("ci-budget-removed:{id}:unit"),
+        ];
+        expected.sort();
+        assert_eq!(keys(previous, raised), expected);
+        assert!(
+            keys(raised, previous).is_empty(),
+            "lowering ceilings and restoring a removed job is tightening"
+        );
+
+        let before = "enabled: true\noptions:\n  ci_budgets:\n    e2e:\n      max_p50_seconds: 900\n";
+        let excepted = "enabled: true\noptions:\n  ci_budgets:\n    e2e:\n      max_p50_seconds: 900\n      overrides:\n        shard-1:\n          max_p50_seconds: 1200\n          allow_imbalance: true\n";
+        let mut expected = vec![
+            format!("ci-budget-exception-added:{id}:e2e:shard-1"),
+            format!("ci-budget-override-raised:{id}:e2e:shard-1"),
+        ];
+        expected.sort();
+        assert_eq!(keys(before, excepted), expected);
+        assert!(
+            keys(excepted, before).is_empty(),
+            "dropping an exception and its raised ceiling is tightening"
         );
     }
 

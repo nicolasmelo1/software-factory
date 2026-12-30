@@ -24,6 +24,27 @@ pub struct Fixture {
     pub files: &'static [(&'static str, &'static str)],
 }
 
+/// The filename a fixture uses for the files its repair overlays. Kept out of
+/// the scanned tree by `policy::ALWAYS_SKIP`.
+pub const REPAIR_FILE: &str = ".repair.json";
+
+/// Repairs that `sf verify` overlays on a fixture copy to prove the finding
+/// clears. A rule with an entry here cannot pass verify if its repair regresses.
+pub const REPAIRS: &[(&str, &[(&str, &str)])] = &[(
+    "L6.CI_JOBS_STAY_WITHIN_TIME_BUDGET",
+    &[(
+        ".software-factory/ci-timings.json",
+        "{\n  \"schema_version\": 1,\n  \"jobs\": {\n    \"e2e\": { \"p50_seconds\": 850 }\n  }\n}\n",
+    )],
+)];
+
+pub fn repair_for(rule: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    REPAIRS
+        .iter()
+        .find(|(id, _)| *id == rule)
+        .map(|(_, files)| *files)
+}
+
 pub const FIXTURES: &[Fixture] = &[
     Fixture {
         rule: "L0.EXCEPTIONS_HAVE_ONE_HOME",

@@ -79,22 +79,12 @@ pub fn run(rule: &Rule, opts: &Options, ctx: &Ctx) -> Result<Vec<Finding>> {
 }
 
 /// Why an enabled CI-budget rule can never produce a finding here, if it can't.
-pub fn inert_reason(options: &Options, root: &Path) -> Option<String> {
+pub fn inert_reason(options: &Options) -> Option<String> {
     if options.ci_budgets.is_empty() {
         return Some(
             "no `ci_budgets` configured: the rule is opt-in and has no CI job budget to evaluate"
                 .to_string(),
         );
-    }
-    let snapshot = options.timing_snapshot.as_deref().unwrap_or(DEFAULT_SNAPSHOT);
-    let static_manifest = options
-        .ci_budgets
-        .values()
-        .any(|budget| !budget.items.is_empty() && budget.shards.is_some_and(|shards| shards > 0));
-    if !root.join(snapshot).exists() && !static_manifest {
-        return Some(format!(
-            "no timing snapshot at `{snapshot}` and no static `items`/`shards` manifest in `ci_budgets`: it can never measure a CI job"
-        ));
     }
     None
 }
@@ -146,14 +136,120 @@ fn job_findings(
     timing: Option<&JobTiming>,
     path: &str,
 ) -> Vec<Finding> {
-    let mut findings = Vec::new();
+    let mut findings = missing_required_findings(rule, job, budget, timing, path);
     findings.extend(density_finding(rule, job, budget, timing, path));
     findings.extend(job_p50_finding(rule, job, budget, timing, path));
     if let Some(timing) = timing {
-        findings.extend(shard_findings(rule, job, budget, timing, path));
+        findings.extend(shard_p50_findings(rule, job, budget, timing, path));
+        findings.extend(shard_imbalance_findings(rule, job, budget, timing, path));
         findings.extend(item_findings(rule, job, budget, timing, path));
     }
     findings
+}
+
+fn missing_required_findings(
+    rule: &Rule,
+    job: &str,
+    budget: &CiBudget,
+    timing: Option<&JobTiming>,
+    path: &str,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    findings.extend(missing_p50_finding(rule, job, budget, timing, path));
+    findings.extend(missing_shards_finding(rule, job, budget, timing, path));
+    findings.extend(missing_density_finding(rule, job, budget, timing, path));
+    findings
+}
+
+fn missing_p50_finding(
+    rule: &Rule,
+    job: &str,
+    budget: &CiBudget,
+    timing: Option<&JobTiming>,
+    path: &str,
+) -> Option<Finding> {
+    let ceiling = budget.max_p50_seconds?;
+    if timing.and_then(|timing| timing.p50_seconds).is_some() {
+        return None;
+    }
+    Some(
+        Finding::new(
+            &rule.id,
+            rule.severity,
+            path,
+            format!("missing-p50:{job}"),
+            format!(
+                "CI job `{job}` has no p50 duration in timing snapshot `{path}` (budget {}s)",
+                fmt_secs(ceiling)
+            ),
+        )
+        .expected(format!(
+            "a recorded p50 for `{job}` at or under {}s",
+            fmt_secs(ceiling)
+        ))
+        .actual("missing from the timing snapshot".to_string()),
+    )
+}
+
+fn missing_shards_finding(
+    rule: &Rule,
+    job: &str,
+    budget: &CiBudget,
+    timing: Option<&JobTiming>,
+    path: &str,
+) -> Option<Finding> {
+    let limit = budget.max_shard_imbalance?;
+    if timing.is_some_and(|timing| timing.shards.len() >= 2) {
+        return None;
+    }
+    Some(
+        Finding::new(
+            &rule.id,
+            rule.severity,
+            path,
+            format!("missing-shards:{job}"),
+            format!(
+                "CI job `{job}` has fewer than 2 shard p50 entries in timing snapshot `{path}` (budget {limit}x median)"
+            ),
+        )
+        .expected("at least 2 recorded shard p50 entries")
+        .actual("missing or too few from the timing snapshot".to_string()),
+    )
+}
+
+fn missing_density_finding(
+    rule: &Rule,
+    job: &str,
+    budget: &CiBudget,
+    timing: Option<&JobTiming>,
+    path: &str,
+) -> Option<Finding> {
+    let ceiling = budget.max_items_per_shard?;
+    if density_counts(budget, timing).is_some() {
+        return None;
+    }
+    Some(
+        Finding::new(
+            &rule.id,
+            rule.severity,
+            path,
+            format!("missing-density:{job}"),
+            format!(
+                "CI job `{job}` declares a {ceiling} items-per-shard budget but has no items/shards manifest in policy or `{path}`"
+            ),
+        )
+        .expected("declared `items` and `shards` in policy or the timing snapshot")
+        .actual("missing from both".to_string()),
+    )
+}
+
+fn density_counts(budget: &CiBudget, timing: Option<&JobTiming>) -> Option<(usize, usize)> {
+    let items = match budget.items.is_empty() {
+        true => timing?.items.len(),
+        false => budget.items.len(),
+    };
+    let shards = budget.shards.or_else(|| timing.map(|t| t.shards.len()))?;
+    (items > 0 && shards > 0).then_some((items, shards))
 }
 
 fn density_finding(
@@ -164,14 +260,7 @@ fn density_finding(
     path: &str,
 ) -> Option<Finding> {
     let ceiling = budget.max_items_per_shard?;
-    let items = match budget.items.is_empty() {
-        true => timing?.items.len(),
-        false => budget.items.len(),
-    };
-    let shards = budget.shards.or_else(|| timing.map(|t| t.shards.len()))?;
-    if items == 0 || shards == 0 {
-        return None;
-    }
+    let (items, shards) = density_counts(budget, timing)?;
     let ratio = items as f64 / shards as f64;
     if ratio <= ceiling {
         return None;
@@ -224,7 +313,41 @@ fn job_p50_finding(
     )
 }
 
-fn shard_findings(
+fn shard_p50_findings(
+    rule: &Rule,
+    job: &str,
+    budget: &CiBudget,
+    timing: &JobTiming,
+    path: &str,
+) -> Vec<Finding> {
+    timing
+        .shards
+        .iter()
+        .filter_map(|(name, &p50)| {
+            let ceiling = ceiling_for(budget, name)?;
+            if p50 <= ceiling {
+                return None;
+            }
+            Some(
+                Finding::new(
+                    &rule.id,
+                    rule.severity,
+                    path,
+                    format!("shard-p50:{job}:{name}"),
+                    format!(
+                        "CI shard `{name}` of job `{job}` p50 is {}s, over its budget of {}s",
+                        fmt_secs(p50),
+                        fmt_secs(ceiling)
+                    ),
+                )
+                .expected(format!("shard p50 <= {}s", fmt_secs(ceiling)))
+                .actual(format!("{}s", fmt_secs(p50))),
+            )
+        })
+        .collect()
+}
+
+fn shard_imbalance_findings(
     rule: &Rule,
     job: &str,
     budget: &CiBudget,
@@ -297,7 +420,7 @@ fn item_findings(
         .iter()
         .filter_map(|item| {
             let p50 = item.p50_seconds?;
-            let ceiling = item_ceiling(budget, &item.name)?;
+            let ceiling = ceiling_for(budget, &item.name)?;
             if p50 <= ceiling {
                 return None;
             }
@@ -321,7 +444,7 @@ fn item_findings(
         .collect()
 }
 
-fn item_ceiling(budget: &CiBudget, name: &str) -> Option<f64> {
+fn ceiling_for(budget: &CiBudget, name: &str) -> Option<f64> {
     budget
         .overrides
         .get(name)

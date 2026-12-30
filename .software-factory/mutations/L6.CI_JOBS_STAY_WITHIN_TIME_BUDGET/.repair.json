@@ -1,0 +1,3 @@
+{
+  ".software-factory/ci-timings.json": "{\n  \"schema_version\": 1,\n  \"jobs\": {\n    \"e2e\": { \"p50_seconds\": 850 }\n  }\n}\n"
+}

@@ -142,6 +142,196 @@ fn an_imbalanced_shard_fails_check_and_names_the_shard() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A1: declared ceilings require the telemetry that measures them; an empty or
+/// misnamed snapshot cannot silently switch the measurement off.
+#[test]
+fn missing_telemetry_for_a_declared_budget_is_a_finding() {
+    let root = scratch("missing");
+    write(
+        &root,
+        ".software-factory/policy.yaml",
+        &policy("    options:\n      ci_budgets:\n        e2e:\n          max_p50_seconds: 900\n"),
+    );
+    write(
+        &root,
+        ".software-factory/ci-timings.json",
+        &json!({"schema_version": 1, "jobs": {}}).to_string(),
+    );
+    let missing_job = check(&root);
+    let output = text(&missing_job);
+    assert_eq!(missing_job.status.code(), Some(1), "{output}");
+    assert!(output.contains("e2e"), "names the job: {output}");
+    assert!(output.contains("no p50"), "names the missing measurement: {output}");
+    assert!(output.contains("900s"), "names the budget: {output}");
+
+    write(
+        &root,
+        ".software-factory/ci-timings.json",
+        &json!({"schema_version": 1, "jobs": {"e2ee": {"p50_seconds": 100}}}).to_string(),
+    );
+    let typo = check(&root);
+    let output = text(&typo);
+    assert_eq!(typo.status.code(), Some(1), "{output}");
+    assert!(output.contains("no p50"), "a misnamed job stays red: {output}");
+
+    write(
+        &root,
+        ".software-factory/ci-timings.json",
+        &json!({"schema_version": 1, "jobs": {"e2e": {"p50_seconds": 100}}}).to_string(),
+    );
+    let repaired = check(&root);
+    assert!(
+        repaired.status.success(),
+        "the named job with its p50 clears: {}",
+        text(&repaired)
+    );
+
+    fs::remove_file(root.join(".software-factory/ci-timings.json")).expect("snapshot is removed");
+    let absent = check(&root);
+    assert_eq!(
+        absent.status.code(),
+        Some(1),
+        "a missing snapshot cannot hide a declared budget: {}",
+        text(&absent)
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A2: a declared shard budget also requires at least two shard timings.
+#[test]
+fn missing_shard_telemetry_for_a_declared_budget_is_a_finding() {
+    let root = scratch("missing-shards");
+    write(
+        &root,
+        ".software-factory/policy.yaml",
+        &policy(
+            "    options:\n      ci_budgets:\n        e2e:\n          max_shard_imbalance: 1.5\n",
+        ),
+    );
+    write(
+        &root,
+        ".software-factory/ci-timings.json",
+        &json!({"schema_version": 1, "jobs": {"e2e": {"p50_seconds": 500, "shards": {"only": 500}}}})
+            .to_string(),
+    );
+    let failed = check(&root);
+    let output = text(&failed);
+    assert_eq!(failed.status.code(), Some(1), "{output}");
+    assert!(
+        output.contains("fewer than 2 shard"),
+        "names the missing shard data: {output}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A2: a shard's duration override is a ceiling of its own, separate from
+/// `allow_imbalance`; crossing it fails even when the imbalance is exempt.
+#[test]
+fn a_shard_override_ceiling_is_applied_separately_from_imbalance() {
+    let root = scratch("shard-override");
+    write(
+        &root,
+        ".software-factory/policy.yaml",
+        &policy(
+            "    options:\n      ci_budgets:\n        e2e:\n          max_p50_seconds: 900\n          max_shard_imbalance: 1.5\n          overrides:\n            shard-1:\n              max_p50_seconds: 600\n              allow_imbalance: true\n",
+        ),
+    );
+    write(
+        &root,
+        ".software-factory/ci-timings.json",
+        &json!({
+            "schema_version": 1,
+            "jobs": {"e2e": {"p50_seconds": 500, "shards": {
+                "shard-1": 700, "shard-2": 300, "shard-3": 300
+            }}}
+        })
+        .to_string(),
+    );
+    let failed = check(&root);
+    let output = text(&failed);
+    assert_eq!(failed.status.code(), Some(1), "{output}");
+    assert!(output.contains("shard-1"), "names the shard: {output}");
+    assert!(output.contains("700s"), "names its p50: {output}");
+    assert!(output.contains("600s"), "names the override ceiling: {output}");
+
+    write(
+        &root,
+        ".software-factory/ci-timings.json",
+        &json!({
+            "schema_version": 1,
+            "jobs": {"e2e": {"p50_seconds": 500, "shards": {
+                "shard-1": 550, "shard-2": 300, "shard-3": 300
+            }}}
+        })
+        .to_string(),
+    );
+    let repaired = check(&root);
+    assert!(
+        repaired.status.success(),
+        "the shard under its override clears: {}",
+        text(&repaired)
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The refresh procedure is reproducible: the script computes p50 durations
+/// from recent runs and records the sampling window instead of a bare number.
+#[cfg(unix)]
+#[test]
+fn the_refresh_script_computes_p50_and_records_its_window() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = scratch("refresh");
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).expect("fake bin directory is created");
+    let fake = bin.join("gh");
+    fs::write(
+        &fake,
+        "#!/bin/sh\ncase \"$*\" in\n  *\"run list\"*) printf '%s' \"$FAKE_RUNS\" ;;\n  *\"api\"*) printf '%s' \"$FAKE_JOBS\" ;;\nesac\n",
+    )
+    .expect("fake gh is written");
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).expect("fake gh is executable");
+    let runs = json!([{
+        "databaseId": 1,
+        "createdAt": "2099-01-01T00:00:00Z",
+        "status": "completed",
+        "conclusion": "success"
+    }])
+    .to_string();
+    let jobs = json!({"jobs": [{
+        "name": "factory",
+        "started_at": "2099-01-01T00:00:00Z",
+        "completed_at": "2099-01-01T00:01:40Z"
+    }]})
+    .to_string();
+    let out = root.join("ci-timings.json");
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/refresh-ci-timings.sh");
+    let output = Command::new("sh")
+        .arg(script)
+        .args(["owner/repo", "ci.yml", "5", "30"])
+        .env("PATH", path)
+        .env("CI_TIMINGS_OUT", &out)
+        .env("FAKE_RUNS", runs)
+        .env("FAKE_JOBS", jobs)
+        .output()
+        .expect("refresh script runs");
+    assert!(output.status.success(), "{}", text(&output));
+    let snapshot: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).expect("snapshot is written"))
+            .expect("snapshot is JSON");
+    assert_eq!(snapshot["schema_version"], 1);
+    assert_eq!(snapshot["jobs"]["factory"]["p50_seconds"], 100);
+    assert_eq!(snapshot["window"]["runs_considered"], 1);
+    assert_eq!(snapshot["window"]["sample_size"], 5);
+    assert!(snapshot["generated_at"].is_string());
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A3: static item-to-shard density is checked even with no snapshot yet.
 #[test]
 fn static_fan_out_debt_fails_check_before_telemetry_exists() {
@@ -227,6 +417,26 @@ fn verify_proves_the_fixture_fires_and_the_repair_clears() {
         ".software-factory/ci-timings.json",
         &json!({"schema_version": 1, "jobs": {"e2e": {"p50_seconds": 1100}}}).to_string(),
     );
+    let bad_repair = json!({
+        ".software-factory/ci-timings.json":
+            json!({"schema_version": 1, "jobs": {"e2e": {"p50_seconds": 1200}}}).to_string()
+    })
+    .to_string();
+    write(&fixture, ".repair.json", &bad_repair);
+    let failed_verify = verify(&root);
+    let output = text(&failed_verify);
+    assert_eq!(failed_verify.status.code(), Some(1), "{output}");
+    assert!(
+        output.contains("repair did not clear"),
+        "verify proves the repair clears too: {output}"
+    );
+
+    let good_repair = json!({
+        ".software-factory/ci-timings.json":
+            json!({"schema_version": 1, "jobs": {"e2e": {"p50_seconds": 850}}}).to_string()
+    })
+    .to_string();
+    write(&fixture, ".repair.json", &good_repair);
 
     let verified = verify(&root);
     let output = text(&verified);

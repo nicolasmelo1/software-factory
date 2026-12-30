@@ -107,11 +107,16 @@ rules:
 The checks read a committed JSON snapshot rather than the GitHub API, so
 `sf check` stays deterministic and offline during a pull request. The default
 snapshot path is `.software-factory/ci-timings.json`; a scheduled or manual CI
-refresh writes the file, and the repository commits it:
+refresh runs `scripts/refresh-ci-timings.sh`, which computes each job's p50
+over completed GitHub Actions runs (default: last 20 runs, last 30 days) and
+writes the file with its provenance. The repository commits the refreshed file:
 
 ```json
 {
   "schema_version": 1,
+  "generated_at": "2026-12-30T05:44:49Z",
+  "source": "github-actions:nicolasmelo1/software-factory/software-factory.yml",
+  "window": { "sample_size": 20, "since_days": 30, "runs_considered": 17 },
   "jobs": {
     "e2e": {
       "p50_seconds": 1100,
@@ -125,6 +130,11 @@ refresh writes the file, and the repository commits it:
 }
 ```
 
+`generated_at`, `source`, and `window` record when and from what the snapshot
+was sampled. The budgets only catch growth while this file is refreshed: an
+unrefreshed snapshot is a stale measurement, not live CI, so schedule the
+refresh in CI rather than relying on the first commit alone.
+
 `max_p50_seconds` is compared with the job's `p50_seconds`. Every shard p50 is
 compared with the job's median shard p50 times `max_shard_imbalance`; the
 finding names the shard, its p50, the median and the multiplier. When
@@ -133,8 +143,10 @@ back to the snapshot's item and shard lists) are used to flag fan-out debt even
 before any new telemetry is recorded. Findings name the offending job or shard,
 the measured duration or ratio, and the ceiling it crossed.
 
-`overrides` is keyed by item or shard name. `max_p50_seconds` on an override
-replaces the job ceiling for that item or shard, and `allow_imbalance: true`
-marks an intentionally long shard (for example one full-project scenario) as
-explicit rather than noisy. A job entry with no `ci_budgets` at all is inert:
-`L5.NO_INERT_RULE` says so unless the rule is disabled with a written reason.
+`overrides` is keyed by item or shard name. `max_p50_seconds` on an override replaces the job ceiling for that item or shard,
+and `allow_imbalance: true` marks an intentionally long shard (for example one
+full-project scenario) as explicit rather than noisy. Shard p50 entries are
+checked against their own override ceiling (falling back to the job ceiling);
+`allow_imbalance` only exempts the median-ratio check. A job entry with no
+`ci_budgets` at all is inert: `L5.NO_INERT_RULE` says so unless the rule is
+disabled with a written reason.

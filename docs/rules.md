@@ -80,10 +80,13 @@ carries a review date instead. That is what the ratchet is for.
 **`L6.CI_JOBS_STAY_WITHIN_TIME_BUDGET` is opt-in and configured here.** This
 repository declares budgets for its three CI jobs in
 `.software-factory/policy.yaml` and commits the p50 snapshot they are measured
-against at `.software-factory/ci-timings.json`. The snapshot is refreshed when
-CI run times are recorded; `sf check` reads only the committed file, so the
-guardrail stays deterministic and offline. Fresh installs leave the rule off
-until a repository chooses its own ceilings.
+against at `.software-factory/ci-timings.json`. The snapshot records
+`generated_at`, `source`, and its sampling `window`; run
+`scripts/refresh-ci-timings.sh` to recompute p50 durations from recent GitHub
+Actions runs and commit the refreshed file. `sf check` reads only the committed
+file, so the guardrail stays deterministic and offline — it catches growth only
+while someone refreshes the snapshot. Fresh installs leave the rule off until a
+repository chooses its own ceilings.
 
 **The adoption gate's criteria live in a design note, not in `plans/`.**
 `gates.adoption.plan` points at

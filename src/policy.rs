@@ -499,6 +499,7 @@ pub const ALWAYS_SKIP: &[&str] = &[
     ".turbo",
     "coverage",
     ".software-factory/mutations",
+    ".repair.json",
 ];
 
 pub fn repo_root(start: &Path) -> Result<PathBuf> {

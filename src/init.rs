@@ -13,7 +13,7 @@ use crate::policy::{FIXTURES_DIR, POLICY_PATH, Policy, RULES_DIR};
 use crate::ratchet::Ratchet;
 use crate::scan;
 use anyhow::{Result, bail};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub struct InitOptions {
@@ -249,6 +249,16 @@ fn write_fixtures(
         )?;
         for (path, body) in fixture.files {
             write(root, &format!("{base}/{path}"), body, written)?;
+        }
+        if let Some(repair) = fixtures::repair_for(&rule.id) {
+            let overlays: BTreeMap<&str, &str> = repair.iter().copied().collect();
+            let body = serde_json::to_string_pretty(&overlays)?;
+            write(
+                root,
+                &format!("{base}/{}", fixtures::REPAIR_FILE),
+                &format!("{body}\n"),
+                written,
+            )?;
         }
     }
     for rule_id in skipped {

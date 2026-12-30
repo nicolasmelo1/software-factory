@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "gate": "adoption",
-  "implementation_sha256": "9b2a52a71aa8201461c41dd92bfb612a94ea79238d3f0fffb0ea16c7aab8d399",
+  "implementation_sha256": "65f3aca071b79d4b58499d80a781249b9ba217b8afa5afc16d519a008d76be7f",
   "runs": [
     {
       "scenario": "adoption",

@@ -29,8 +29,9 @@ crosses:
   - { mechanism: generated-docs, answer: works, proof: "`sf docs --check` after adding the new L6 rule to docs/rules.md" }
   - { mechanism: plans, answer: works, proof: "the cadence inertness arm only adds the opt-in CI-budget reason; plan declaration and cadence behaviour are unchanged" }
   - { mechanism: init-and-interview, answer: works, proof: "test:tests/ci_budget.rs (A1): init leaves an unconfigured opt-in CI-budget rule off" }
+  - { mechanism: tightening, answer: works, proof: "test:src/checks/tightening.rs: L2.POLICY_ONLY_TIGHTENS compares ci_budgets ceilings, job removals and overrides" }
 guarantee:
-  - { holds: "a repository that declares a CI time budget cannot silently accumulate sequential test growth or severe shard imbalance without sf check naming the job, the measured duration, and the ceiling it crossed", not_against: "transient GitHub Actions runner queue spikes that do not move the p50 execution duration" }
+  - { holds: "a repository that declares CI time budgets and refreshes its committed snapshot with the documented procedure gets deterministic findings before sequential test growth or shard imbalance crosses a ceiling", not_against: "a snapshot nobody refreshes (the offline evaluator measures the committed file, not live CI), or transient runner queue spikes that do not move p50" }
 failures:
   - { step: "reading CI timing data during sf check", when: "the check tries to call the GitHub Actions API on every PR without credentials or network", goes_to: "read a committed or cached timing snapshot produced by a scheduled/manual refresh command so sf check stays deterministic and offline" }
   - { step: "flagging a single inherently long end-to-end scenario", when: "one scenario (such as a full-project workflow test) legitimately takes longer than the median shard", goes_to: "allow per-item or per-job budget overrides in policy so intentional long scenarios are explicit rather than noisy false positives" }
@@ -40,8 +41,10 @@ cut:
   - "Runner billing optimization across OS multipliers (macOS/Windows): out of scope for the first budget rule"
 deviations:
   - "src/checks/cadence.rs: inertness reason for the opt-in ci_budget kind"
-  - "src/fixtures.rs: built-in mutation fixture ships beside the rule"
+  - "src/checks/tightening.rs: L2.POLICY_ONLY_TIGHTENS compares ci_budgets direction"
+  - "src/fixtures.rs: built-in mutation fixture and repair ship beside the rule"
   - "src/init.rs: init must not enable an unconfigured opt-in rule"
+  - "scripts/refresh-ci-timings.sh: reproducible snapshot refresh procedure"
   - "README.md and docs/concepts/the-seven-layers.md: regenerated rule summary"
 exit: "A repository declaring CI time budgets gets deterministic sf check findings when job p50 duration, shard imbalance, or items-per-shard density crosses its ceiling, and sf verify proves the rule fires and clears"
 ---
@@ -50,3 +53,5 @@ exit: "A repository declaring CI time budgets gets deterministic sf check findin
 As a repository grows, test suites and evidence scenarios accumulate one PR at a time until a single job dominates PR wall-clock time (as seen in `amy`, where 21 sequential scenarios pushed p50 PR latency to 18m20s before sharding cut it to 8m32s). Because each added test only adds seconds, nobody notices until CI is already painful.
 
 This plan adds an opt-in CI time-budget and shard-balance guardrail to `software-factory`. Repositories declare ceilings for job p50 duration, shard imbalance, and item-per-shard density; `sf check` evaluates them deterministically offline against a timing snapshot and static suite manifest, naming the exact job or shard that crossed the line.
+
+The snapshot records its generation time, source and sampling window, and `scripts/refresh-ci-timings.sh` recomputes it from recent GitHub Actions runs; the budgets catch growth only while that committed snapshot is refreshed.
