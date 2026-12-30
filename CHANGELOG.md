@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.6](https://github.com/nicolasmelo1/software-factory/compare/v0.4.5...v0.4.6) - 2026-12-30
+
+### Added
+
+- *(L6)* CI jobs stay within their time budget ([#85](https://github.com/nicolasmelo1/software-factory/pull/85))
+
+### Other
+
+- CI time-budget guardrail and opt-in dynamic sharding ([#83](https://github.com/nicolasmelo1/software-factory/pull/83))
+
 ## [0.4.5](https://github.com/nicolasmelo1/software-factory/compare/v0.4.4...v0.4.5) - 2026-12-26
 
 ### Added
