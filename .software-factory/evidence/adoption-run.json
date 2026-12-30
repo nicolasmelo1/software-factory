@@ -3,17 +3,17 @@
   "status": "passed",
   "goal": "I maintain a TypeScript framework with a few years of history in it. Install the software factory, set it up the way the README says to, and tell me whether it will stop the next bad change I write without drowning me in the mess that is already there.",
   "corpus": {
-    "repository": "hono",
-    "commit": "57ba76a2a45d0573ed8f1c1e4a9d11dda9c6ab11",
-    "tracked_files": 482
+    "repository": "hono-corpus",
+    "commit": "e5918fd32b515eae9fdc6660b2213e301ff51aaf",
+    "tracked_files": 542
   },
-  "sf": "sf 0.4.3 (catalog 488c1825434c, 44 rules)",
+  "sf": "sf 0.4.5 (catalog 9a3dabe98e30, 45 rules)",
   "observed": {
     "rules_enabled_by_init": 17,
-    "violations_frozen_at_init": 323,
+    "violations_frozen_at_init": 331,
     "verify": "17/17 enabled rules proven to fire",
-    "check_on_baseline": "✓ 17 rules, no findings (558 frozen by the ratchet)",
-    "check_after_one_new_violation": "3 findings across 3 rules (558 frozen by the ratchet)"
+    "check_on_baseline": "✓ 17 rules, no findings (579 frozen by the ratchet)",
+    "check_after_one_new_violation": "3 findings across 3 rules (579 frozen by the ratchet)"
   },
   "assertions": [
     { "type": "cli.init_scaffolds_a_policy", "status": "passed" },

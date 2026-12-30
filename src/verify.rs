@@ -55,19 +55,71 @@ fn run_fixture(
     catalog: &Catalog,
     allow_commands: bool,
 ) -> Result<Outcome> {
-    let policy = match Policy::load(fixture_root) {
-        Ok(p) => p,
-        Err(e) => {
-            return Ok(Outcome {
-                rule: rule_id.to_string(),
-                fired: false,
-                detail: format!("fixture policy could not be loaded: {e}"),
-            });
-        }
+    let _ = catalog;
+    let (findings, _, fixture_catalog, policy) =
+        match fixture_findings(fixture_root, rule_id, allow_commands) {
+            Ok(pair) => pair,
+            Err(e) => {
+                return Ok(Outcome {
+                    rule: rule_id.to_string(),
+                    fired: false,
+                    detail: format!("fixture could not be evaluated: {e}"),
+                });
+            }
+        };
+    let hits: Vec<_> = findings.iter().filter(|f| f.rule == rule_id).collect();
+    if hits.is_empty() {
+        return Ok(Outcome {
+            rule: rule_id.to_string(),
+            fired: false,
+            detail: gated_off(&policy, fixture_root, rule_id)?
+                .unwrap_or_else(|| "the mutation did not trip the rule".to_string()),
+        });
+    }
+    // A rule that carries a query per language passes here if *any* of them
+    // fires, which would let three broken queries hide behind one working one.
+    // Every language the rule claims has to be shown tripping it.
+    if let Some(missing) = untested_languages(&fixture_catalog, rule_id, &hits) {
+        return Ok(Outcome {
+            rule: rule_id.to_string(),
+            fired: false,
+            detail: format!("fires in some languages but the fixture never trips it in: {missing}"),
+        });
+    }
+    let (repair_cleared, failed_repair) = match repair_check(fixture_root, rule_id, allow_commands)?
+    {
+        RepairOutcome::NoRepair => (false, None),
+        RepairOutcome::Cleared => (true, None),
+        RepairOutcome::Failed(detail) => (false, Some(detail)),
     };
+    if let Some(detail) = failed_repair {
+        return Ok(Outcome {
+            rule: rule_id.to_string(),
+            fired: false,
+            detail,
+        });
+    }
+    let suffix = if repair_cleared { "; repair clears" } else { "" };
+    Ok(Outcome {
+        rule: rule_id.to_string(),
+        fired: true,
+        detail: format!("{} finding(s): {}{suffix}", hits.len(), hits[0].message),
+    })
+}
+
+fn fixture_findings(
+    fixture_root: &Path,
+    rule_id: &str,
+    allow_commands: bool,
+) -> Result<(
+    Vec<crate::finding::Finding>,
+    std::collections::BTreeSet<String>,
+    Catalog,
+    Policy,
+)> {
+    let policy = Policy::load(fixture_root)?;
     let mut fixture_catalog = Catalog::builtin()?;
     fixture_catalog.extend_from_dir(&fixture_root.join(crate::policy::RULES_DIR))?;
-    let _ = catalog;
     let files = scan::walk(fixture_root, &policy)?;
     // The ratchet is deliberately ignored here except where the fixture is
     // *about* the ratchet: a frozen entry must never hide a mutation.
@@ -88,31 +140,214 @@ fn run_fixture(
         allow_commands,
         overlay: None,
     };
-    let findings = checks::run_all(&ctx)?;
+    let (findings, evaluated) = checks::run_all_evaluated(&ctx)?;
+    Ok((findings, evaluated, fixture_catalog, policy))
+}
+
+/// What a fixture's repair check found.
+enum RepairOutcome {
+    NoRepair,
+    Cleared,
+    Failed(String),
+}
+
+/// Prove the fixture's repair clears the rule. A rule with a built-in repair
+/// must carry one on disk; a fixture with `.repair.json` is checked whether or
+/// not its rule is built in.
+fn repair_check(
+    fixture_root: &Path,
+    rule_id: &str,
+    allow_commands: bool,
+) -> Result<RepairOutcome> {
+    let path = fixture_root.join(crate::fixtures::REPAIR_FILE);
+    if !path.exists() {
+        return Ok(missing_repair_outcome(rule_id));
+    }
+    let overlays: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    let targets = match repair_targets(&overlays) {
+        Ok(targets) => targets,
+        Err(why) => return Ok(RepairOutcome::Failed(why)),
+    };
+    let before = Policy::load(fixture_root)?;
+    let scratch = std::env::temp_dir().join(format!(
+        "sf-repair-{}-{}",
+        std::process::id(),
+        rule_id.replace('.', "-")
+    ));
+    let _ = std::fs::remove_dir_all(&scratch);
+    copy_tree(fixture_root, &scratch)?;
+    let outcome = apply_repair(&scratch, &targets)
+        .map(|()| evaluate_repair(&scratch, &before, rule_id, allow_commands));
+    let _ = std::fs::remove_dir_all(&scratch);
+    outcome
+}
+
+fn missing_repair_outcome(rule_id: &str) -> RepairOutcome {
+    if crate::fixtures::repair_for(rule_id).is_some() {
+        return RepairOutcome::Failed(format!(
+            "the fixture carries no repair at {}/{}",
+            crate::policy::FIXTURES_DIR,
+            rule_id
+        ));
+    }
+    RepairOutcome::NoRepair
+}
+
+fn repair_targets(
+    overlays: &std::collections::BTreeMap<String, String>,
+) -> std::result::Result<Vec<(std::path::PathBuf, String)>, String> {
+    let mut targets = Vec::new();
+    for (rel, body) in overlays {
+        match safe_repair_path(rel) {
+            Some(relative) => targets.push((relative, body.clone())),
+            None => {
+                return Err(format!(
+                    "the repair path `{rel}` is not a relative path inside the fixture copy"
+                ));
+            }
+        }
+    }
+    Ok(targets)
+}
+
+fn apply_repair(scratch: &Path, targets: &[(std::path::PathBuf, String)]) -> Result<()> {
+    for (rel, body) in targets {
+        let target = scratch.join(rel);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(target, body)?;
+    }
+    Ok(())
+}
+
+fn evaluate_repair(
+    scratch: &Path,
+    before: &Policy,
+    rule_id: &str,
+    allow_commands: bool,
+) -> RepairOutcome {
+    let (findings, evaluated, catalog, policy) =
+        match fixture_findings(scratch, rule_id, allow_commands) {
+            Ok(pair) => pair,
+            Err(e) => {
+                return RepairOutcome::Failed(format!(
+                    "the repaired fixture could not be evaluated: {e}"
+                ));
+            }
+        };
+    if let Some(detail) = weakened_repair(before, &policy, &catalog, rule_id) {
+        return RepairOutcome::Failed(detail);
+    }
+    if !evaluated.contains(rule_id) {
+        return RepairOutcome::Failed(format!(
+            "the repair stopped the rule from running: `{rule_id}` was not evaluated (a preflight or activation failure aborted the run)"
+        ));
+    }
     let hits: Vec<_> = findings.iter().filter(|f| f.rule == rule_id).collect();
     if hits.is_empty() {
-        return Ok(Outcome {
-            rule: rule_id.to_string(),
-            fired: false,
-            detail: gated_off(&policy, fixture_root, rule_id)?
-                .unwrap_or_else(|| "the mutation did not trip the rule".to_string()),
-        });
+        RepairOutcome::Cleared
+    } else {
+        RepairOutcome::Failed(format!(
+            "the repair did not clear the rule: {} finding(s): {}",
+            hits.len(),
+            hits[0].message
+        ))
     }
-    // A rule that carries a query per language passes here if *any* of them
-    // fires, which would let three broken queries hide behind one working one.
-    // Every language the rule claims has to be shown tripping it.
-    if let Some(missing) = untested_languages(&fixture_catalog, rule_id, &hits) {
-        return Ok(Outcome {
-            rule: rule_id.to_string(),
-            fired: false,
-            detail: format!("fires in some languages but the fixture never trips it in: {missing}"),
-        });
+}
+
+/// A repair path must stay inside the scratch copy: no absolute paths, no
+/// parent traversal, no Windows prefixes.
+fn safe_repair_path(rel: &str) -> Option<std::path::PathBuf> {
+    let path = Path::new(rel);
+    if rel.is_empty() {
+        return None;
     }
-    Ok(Outcome {
-        rule: rule_id.to_string(),
-        fired: true,
-        detail: format!("{} finding(s): {}", hits.len(), hits[0].message),
-    })
+    let mut normal = Vec::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Normal(part) => normal.push(part),
+            _ => return None,
+        }
+    }
+    (!normal.is_empty()).then(|| normal.iter().copied().collect())
+}
+
+/// A repair that disables or weakens the rule proves silence, not a fix.
+fn weakened_repair(
+    before: &Policy,
+    after: &Policy,
+    catalog: &Catalog,
+    rule_id: &str,
+) -> Option<String> {
+    if !after.any_instance_enabled(rule_id) {
+        return Some(format!(
+            "the repair disabled rule `{rule_id}` instead of clearing its finding"
+        ));
+    }
+    let before_keys: std::collections::BTreeSet<&String> = before
+        .rules
+        .keys()
+        .filter(|key| crate::policy::base_rule_id(key) == rule_id)
+        .collect();
+    let after_keys: std::collections::BTreeSet<&String> = after
+        .rules
+        .keys()
+        .filter(|key| crate::policy::base_rule_id(key) == rule_id)
+        .collect();
+    if before_keys != after_keys {
+        return Some(format!(
+            "the repair changed the policy instances of rule `{rule_id}` instead of clearing its finding"
+        ));
+    }
+    for key in before_keys {
+        let previous = before.rules.get(key)?;
+        let current = after.rules.get(key)?;
+        if !same_when(&previous.when, &current.when) {
+            return Some(format!(
+                "the repair changed the activation condition of `{key}` instead of clearing its finding"
+            ));
+        }
+        let weakenings =
+            checks::tightening::rule_weakenings(catalog, key, previous, current);
+        if let Some(finding) = weakenings.first() {
+            return Some(format!(
+                "the repair weakened the rule instead of clearing its finding: {}",
+                finding.message
+            ));
+        }
+    }
+    None
+}
+
+fn same_when(
+    before: &Option<crate::policy::When>,
+    after: &Option<crate::policy::When>,
+) -> bool {
+    match (before, after) {
+        (None, None) => true,
+        (Some(before), Some(after)) => {
+            before.dependency == after.dependency
+                && before.manifest == after.manifest
+                && before.version == after.version
+        }
+        _ => false,
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if entry.file_type()?.is_file() {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
 }
 
 /// Why nothing fired, when the reason is that every enabled instance of the
@@ -342,5 +577,71 @@ defaults:
         assert_eq!(rule, "L1.ODD_NUMBERS_ONLY");
 
         let _ = std::fs::remove_dir_all(root.parent().expect("the scratch base holds the repo"));
+    }
+}
+
+/// The CI budget fixture proves both halves of its contract: the over-budget
+/// mutation trips the rule through `sf verify`, and the repaired snapshot
+/// clears the finding.
+#[cfg(test)]
+mod ci_budget_fixture {
+    use super::*;
+    use crate::checks::Ctx;
+    use crate::policy::FIXTURES_DIR;
+
+    const RULE: &str = "L6.CI_JOBS_STAY_WITHIN_TIME_BUDGET";
+
+    fn fixture_root() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(FIXTURES_DIR)
+            .join(RULE)
+    }
+
+    fn live_findings(root: &Path) -> Vec<crate::finding::Finding> {
+        let policy = Policy::load(root).expect("the fixture policy loads");
+        let catalog = Catalog::builtin().expect("the built-in catalog loads");
+        let files = scan::walk(root, &policy).expect("the fixture repo scans");
+        let ratchet = Ratchet::default();
+        let ctx = Ctx {
+            root,
+            policy: &policy,
+            catalog: &catalog,
+            files: &files,
+            ratchet: &ratchet,
+            changed: None,
+            base: None,
+            today: clock::today(),
+            allow_commands: false,
+            overlay: None,
+        };
+        checks::run_all(&ctx).expect("the fixture checks run")
+    }
+
+    #[test]
+    fn the_fixture_fires_and_its_repair_clears() {
+        let catalog = Catalog::builtin().expect("the built-in catalog loads");
+        let outcome = run_fixture(&fixture_root(), RULE, &catalog, false).expect("the fixture runs");
+        assert!(outcome.fired, "{}", outcome.detail);
+
+        let root = std::env::temp_dir().join(format!("sf-ci-budget-repair-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let factory = root.join(".software-factory");
+        std::fs::create_dir_all(&factory).expect("the repaired fixture directory is created");
+        std::fs::copy(
+            fixture_root().join(".software-factory/policy.yaml"),
+            factory.join("policy.yaml"),
+        )
+        .expect("the fixture policy is copied");
+        std::fs::write(
+            factory.join("ci-timings.json"),
+            r#"{"schema_version":1,"jobs":{"e2e":{"p50_seconds":850}}}"#,
+        )
+        .expect("the repaired snapshot is written");
+        let live: Vec<_> = live_findings(&root)
+            .into_iter()
+            .filter(|finding| finding.rule == RULE)
+            .collect();
+        assert!(live.is_empty(), "the repaired fixture clears: {live:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

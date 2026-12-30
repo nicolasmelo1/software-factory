@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-30T05:44:49Z",
+  "source": "github-actions:nicolasmelo1/software-factory/software-factory.yml",
+  "window": {
+    "sample_size": 20,
+    "since_days": 30,
+    "runs_considered": 17
+  },
+  "jobs": {
+    "factory": {
+      "p50_seconds": 125
+    },
+    "hazards": {
+      "p50_seconds": 42
+    },
+    "windows-build": {
+      "p50_seconds": 107
+    }
+  }
+}

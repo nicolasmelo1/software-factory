@@ -97,6 +97,48 @@ pub struct Options {
     /// suppression comments needs exactly the opposite.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ignore_comment_lines: bool,
+    /// CI job time budgets, keyed by job name. Empty means the opt-in rule is
+    /// not configured.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ci_budgets: BTreeMap<String, CiBudget>,
+    /// Where the committed CI timing snapshot lives. The snapshot is read
+    /// offline so `sf check` stays deterministic without live API calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing_snapshot: Option<String>,
+}
+
+/// One CI job's declared time budget.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct CiBudget {
+    /// Ceiling for the job's p50 wall-clock duration, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_p50_seconds: Option<f64>,
+    /// Maximum ratio between a shard's p50 and the job's median shard p50.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_shard_imbalance: Option<f64>,
+    /// Static fan-out ceiling: suite items per shard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_items_per_shard: Option<f64>,
+    /// Static suite manifest: declared item names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<String>,
+    /// Static shard count. When absent, the snapshot's shard count is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shards: Option<usize>,
+    /// Per-item or per-shard overrides, keyed by item or shard name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub overrides: BTreeMap<String, CiBudgetOverride>,
+}
+
+/// An explicit exception for an intentionally long item or shard.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct CiBudgetOverride {
+    /// Raise (or lower) the p50 ceiling for this item or shard, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_p50_seconds: Option<f64>,
+    /// This item or shard is intentionally long and is not imbalanced.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_imbalance: bool,
 }
 
 /// Shallow merge: keys present in `over` win, everything else falls through to
@@ -457,6 +499,7 @@ pub const ALWAYS_SKIP: &[&str] = &[
     ".turbo",
     "coverage",
     ".software-factory/mutations",
+    ".repair.json",
 ];
 
 pub fn repo_root(start: &Path) -> Result<PathBuf> {

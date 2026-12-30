@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "gate": "adoption",
-  "implementation_sha256": "bfc40df4f6201c68186a473cb23fbf78b8c2bc90cd151b0b8fe12f26962524be",
+  "implementation_sha256": "65f3aca071b79d4b58499d80a781249b9ba217b8afa5afc16d519a008d76be7f",
   "runs": [
     {
       "scenario": "adoption",
       "status": "passed",
-      "actor": "Claude (agent), running .software-factory/evidence/adoption-scenario.sh against a scratch checkout of the public hono repository at 57ba76a, for Nicolas Melo",
+      "actor": "Hermes (agent), running .software-factory/evidence/adoption-scenario.sh against a scratch checkout of the public hono repository at e5918fd, for Nicolas Melo",
       "report": ".software-factory/evidence/adoption-run.json",
-      "report_sha256": "daea055aa57377837c67f19edd99b85ca67578b873dcc654071232e530d03a51",
+      "report_sha256": "5e6b64fe8c30bc1ee74458bd6526a634e52fd6378b31a35b1df88eb587507258",
       "required_assertions": []
     }
   ]

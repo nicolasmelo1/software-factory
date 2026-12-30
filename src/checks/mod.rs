@@ -2,6 +2,7 @@
 
 pub mod cadence;
 pub mod catalog_tightening;
+pub mod ci_budget;
 pub mod command;
 pub mod comment_block;
 pub mod complexity;
@@ -23,6 +24,7 @@ use crate::policy::{Options, Policy, merge};
 use crate::ratchet::Ratchet;
 use crate::scan::SourceFile;
 use anyhow::{Context, Result};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 pub struct Ctx<'a> {
@@ -84,6 +86,13 @@ pub fn run_all(ctx: &Ctx) -> Result<Vec<Finding>> {
     run_all_with(ctx, &runtime_pin::SystemProbe)
 }
 
+/// Run every enabled rule and also name the rule ids that actually produced an
+/// evaluation. A preflight abort returns before the rest ran, so absence of a
+/// rule's finding is not evidence that it ran.
+pub fn run_all_evaluated(ctx: &Ctx) -> Result<(Vec<Finding>, BTreeSet<String>)> {
+    run_all_with_evaluation(ctx, &runtime_pin::SystemProbe)
+}
+
 /// `run_all` with the version commands answered by `probe`, so a test can
 /// say what the runtime reports instead of asking the host.
 ///
@@ -91,15 +100,28 @@ pub fn run_all(ctx: &Ctx) -> Result<Vec<Finding>> {
 /// would be measured by a runtime the repository did not pin, so the run
 /// stops with those findings and nothing else.
 pub fn run_all_with(ctx: &Ctx, probe: &dyn runtime_pin::Probe) -> Result<Vec<Finding>> {
-    let preflight = run_instances(ctx, Some(probe))?;
+    Ok(run_all_with_evaluation(ctx, probe)?.0)
+}
+
+fn run_all_with_evaluation(
+    ctx: &Ctx,
+    probe: &dyn runtime_pin::Probe,
+) -> Result<(Vec<Finding>, BTreeSet<String>)> {
+    let mut evaluated = BTreeSet::new();
+    let preflight = run_instances(ctx, Some(probe), &mut evaluated)?;
     if !preflight.is_empty() {
-        return Ok(preflight);
+        return Ok((preflight, evaluated));
     }
-    run_instances(ctx, None)
+    let findings = run_instances(ctx, None, &mut evaluated)?;
+    Ok((findings, evaluated))
 }
 
 /// With a probe, only the runtime-pin instances; without one, every other.
-fn run_instances(ctx: &Ctx, probe: Option<&dyn runtime_pin::Probe>) -> Result<Vec<Finding>> {
+fn run_instances(
+    ctx: &Ctx,
+    probe: Option<&dyn runtime_pin::Probe>,
+    evaluated: &mut BTreeSet<String>,
+) -> Result<Vec<Finding>> {
     let mut findings = Vec::new();
     for (instance, base) in ctx.policy.instances() {
         let Some(rule) = ctx.catalog.get(&base) else {
@@ -138,6 +160,7 @@ fn run_instances(ctx: &Ctx, probe: Option<&dyn runtime_pin::Probe>) -> Result<Ve
             Some(probe) => runtime_pin::check(&rule, ctx.root, probe),
             None => run_one(&rule, ctx)?,
         });
+        evaluated.insert(base);
     }
     Ok(findings)
 }
@@ -331,6 +354,7 @@ fn run_bookkeeping(
         CheckKind::CatalogTightening => catalog_tightening::run(rule, ctx),
         CheckKind::Command => command::run(rule, opts, ctx),
         CheckKind::RuntimePin => runtime_pin::run(rule, ctx),
+        CheckKind::CiBudget => ci_budget::run(rule, opts, ctx),
         // Handled by `run_one` before it delegates here. Not `unreachable!`:
         // an added kind should reach its own arm, not abort the run.
         CheckKind::Shape { .. }

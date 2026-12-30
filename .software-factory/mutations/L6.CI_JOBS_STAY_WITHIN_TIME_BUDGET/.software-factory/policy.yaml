@@ -1,0 +1,15 @@
+# Generated mutation fixture for L6.CI_JOBS_STAY_WITHIN_TIME_BUDGET. It is supposed to fail.
+version: 1
+project:
+  name: mutation-L6.CI_JOBS_STAY_WITHIN_TIME_BUDGET
+  languages: [python, typescript, go, rust, ruby]
+docs:
+  scan: ["docs/**/*.md"]
+gates: {}
+rules:
+  L6.CI_JOBS_STAY_WITHIN_TIME_BUDGET:
+    enabled: true
+    options:
+      ci_budgets:
+        e2e:
+          max_p50_seconds: 900

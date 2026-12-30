@@ -291,6 +291,18 @@ rules:
   # L6 — Something would notice the code getting slower
   L6.PERFORMANCE_REGRESSION_IS_GUARDED:
     enabled: true
+  # L6 — CI jobs stay within their time budget
+  L6.CI_JOBS_STAY_WITHIN_TIME_BUDGET:
+    enabled: true
+    options:
+      timing_snapshot: ".software-factory/ci-timings.json"
+      ci_budgets:
+        factory:
+          max_p50_seconds: 300
+        hazards:
+          max_p50_seconds: 120
+        windows-build:
+          max_p50_seconds: 300
   # L6 — A private name stays out of this public repository
   L6.A_PRIVATE_NAME_STAYS_PRIVATE:
     enabled: true
