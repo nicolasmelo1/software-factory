@@ -69,7 +69,7 @@ suite comes last, because it needs both to have something to prove end to end.
 
 | 20 | [CI jobs stay within their time budget](ci-jobs-stay-within-time-budget.md) | A repository declaring CI time budgets in its factory policy gets deterministic `sf check` findings when a job's p50 duration, shard imbalance ratio, or items-per-shard density crosses its ceiling, and `sf verify` proves the rule fires and clears on its fixture. |
 
-| 21 | [`sf` shards growing suites on demand](sf-shards-growing-suites-on-demand.md) | `sf shard plan` and `sf shard run` deterministically partition and execute a declared suite with LPT duration balancing (falling back to round-robin), enforce `max_shards`, cover 100% of items without duplicates, and are documented with a dynamic matrix + aggregator workflow template. |
+| 21 | [`sf` shards growing suites on demand](sf-shards-growing-suites-on-demand.md) | `sf shard plan` bounds and balances the matrix. `sf shard run` follows the pinned plan. The stable check requires `sf shard verify` to reject missing, duplicate or replayed evidence. Verified timings feed the next plan. |
 
 ## Parked
 
