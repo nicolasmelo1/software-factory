@@ -137,7 +137,9 @@ refresh in CI rather than relying on the first commit alone.
 
 `max_p50_seconds` is compared with the job's `p50_seconds`. Every shard p50 is
 compared with the job's median shard p50 times `max_shard_imbalance`; the
-finding names the shard, its p50, the median and the multiplier. When
+finding names the shard, its p50, the median and the multiplier. A non-positive
+median shard p50 is reported as invalid telemetry instead of silently skipping
+the imbalance check. When
 `max_items_per_shard` is set, the static `items` and `shards` fields (falling
 back to the snapshot's item and shard lists) are used to flag fan-out debt even
 before any new telemetry is recorded. Findings name the offending job or shard,

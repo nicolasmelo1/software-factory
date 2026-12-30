@@ -56,7 +56,7 @@ fn run_fixture(
     allow_commands: bool,
 ) -> Result<Outcome> {
     let _ = catalog;
-    let (findings, fixture_catalog, policy) =
+    let (findings, _, fixture_catalog, policy) =
         match fixture_findings(fixture_root, rule_id, allow_commands) {
             Ok(pair) => pair,
             Err(e) => {
@@ -111,7 +111,12 @@ fn fixture_findings(
     fixture_root: &Path,
     rule_id: &str,
     allow_commands: bool,
-) -> Result<(Vec<crate::finding::Finding>, Catalog, Policy)> {
+) -> Result<(
+    Vec<crate::finding::Finding>,
+    std::collections::BTreeSet<String>,
+    Catalog,
+    Policy,
+)> {
     let policy = Policy::load(fixture_root)?;
     let mut fixture_catalog = Catalog::builtin()?;
     fixture_catalog.extend_from_dir(&fixture_root.join(crate::policy::RULES_DIR))?;
@@ -135,8 +140,8 @@ fn fixture_findings(
         allow_commands,
         overlay: None,
     };
-    let findings = checks::run_all(&ctx)?;
-    Ok((findings, fixture_catalog, policy))
+    let (findings, evaluated) = checks::run_all_evaluated(&ctx)?;
+    Ok((findings, evaluated, fixture_catalog, policy))
 }
 
 /// What a fixture's repair check found.
@@ -156,26 +161,14 @@ fn repair_check(
 ) -> Result<RepairOutcome> {
     let path = fixture_root.join(crate::fixtures::REPAIR_FILE);
     if !path.exists() {
-        if crate::fixtures::repair_for(rule_id).is_some() {
-            return Ok(RepairOutcome::Failed(format!(
-                "the fixture carries no repair at {}/{}",
-                crate::policy::FIXTURES_DIR,
-                rule_id
-            )));
-        }
-        return Ok(RepairOutcome::NoRepair);
+        return Ok(missing_repair_outcome(rule_id));
     }
     let overlays: std::collections::BTreeMap<String, String> =
         serde_json::from_str(&std::fs::read_to_string(&path)?)?;
-    let mut targets: Vec<(std::path::PathBuf, &String)> = Vec::new();
-    for (rel, body) in &overlays {
-        let Some(relative) = safe_repair_path(rel) else {
-            return Ok(RepairOutcome::Failed(format!(
-                "the repair path `{rel}` is not a relative path inside the fixture copy"
-            )));
-        };
-        targets.push((relative, body));
-    }
+    let targets = match repair_targets(&overlays) {
+        Ok(targets) => targets,
+        Err(why) => return Ok(RepairOutcome::Failed(why)),
+    };
     let before = Policy::load(fixture_root)?;
     let scratch = std::env::temp_dir().join(format!(
         "sf-repair-{}-{}",
@@ -184,36 +177,84 @@ fn repair_check(
     ));
     let _ = std::fs::remove_dir_all(&scratch);
     copy_tree(fixture_root, &scratch)?;
-    for (rel, body) in &targets {
+    let outcome = apply_repair(&scratch, &targets)
+        .map(|()| evaluate_repair(&scratch, &before, rule_id, allow_commands));
+    let _ = std::fs::remove_dir_all(&scratch);
+    outcome
+}
+
+fn missing_repair_outcome(rule_id: &str) -> RepairOutcome {
+    if crate::fixtures::repair_for(rule_id).is_some() {
+        return RepairOutcome::Failed(format!(
+            "the fixture carries no repair at {}/{}",
+            crate::policy::FIXTURES_DIR,
+            rule_id
+        ));
+    }
+    RepairOutcome::NoRepair
+}
+
+fn repair_targets(
+    overlays: &std::collections::BTreeMap<String, String>,
+) -> std::result::Result<Vec<(std::path::PathBuf, String)>, String> {
+    let mut targets = Vec::new();
+    for (rel, body) in overlays {
+        match safe_repair_path(rel) {
+            Some(relative) => targets.push((relative, body.clone())),
+            None => {
+                return Err(format!(
+                    "the repair path `{rel}` is not a relative path inside the fixture copy"
+                ));
+            }
+        }
+    }
+    Ok(targets)
+}
+
+fn apply_repair(scratch: &Path, targets: &[(std::path::PathBuf, String)]) -> Result<()> {
+    for (rel, body) in targets {
         let target = scratch.join(rel);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(target, body)?;
     }
-    let outcome = match fixture_findings(&scratch, rule_id, allow_commands) {
-        Ok((findings, catalog, policy)) => {
-            if let Some(detail) = weakened_repair(&before, &policy, &catalog, rule_id) {
-                RepairOutcome::Failed(detail)
-            } else {
-                let hits: Vec<_> = findings.iter().filter(|f| f.rule == rule_id).collect();
-                if hits.is_empty() {
-                    RepairOutcome::Cleared
-                } else {
-                    RepairOutcome::Failed(format!(
-                        "the repair did not clear the rule: {} finding(s): {}",
-                        hits.len(),
-                        hits[0].message
-                    ))
-                }
+    Ok(())
+}
+
+fn evaluate_repair(
+    scratch: &Path,
+    before: &Policy,
+    rule_id: &str,
+    allow_commands: bool,
+) -> RepairOutcome {
+    let (findings, evaluated, catalog, policy) =
+        match fixture_findings(scratch, rule_id, allow_commands) {
+            Ok(pair) => pair,
+            Err(e) => {
+                return RepairOutcome::Failed(format!(
+                    "the repaired fixture could not be evaluated: {e}"
+                ));
             }
-        }
-        Err(e) => RepairOutcome::Failed(format!(
-            "the repaired fixture could not be evaluated: {e}"
-        )),
-    };
-    let _ = std::fs::remove_dir_all(&scratch);
-    Ok(outcome)
+        };
+    if let Some(detail) = weakened_repair(before, &policy, &catalog, rule_id) {
+        return RepairOutcome::Failed(detail);
+    }
+    if !evaluated.contains(rule_id) {
+        return RepairOutcome::Failed(format!(
+            "the repair stopped the rule from running: `{rule_id}` was not evaluated (a preflight or activation failure aborted the run)"
+        ));
+    }
+    let hits: Vec<_> = findings.iter().filter(|f| f.rule == rule_id).collect();
+    if hits.is_empty() {
+        RepairOutcome::Cleared
+    } else {
+        RepairOutcome::Failed(format!(
+            "the repair did not clear the rule: {} finding(s): {}",
+            hits.len(),
+            hits[0].message
+        ))
+    }
 }
 
 /// A repair path must stay inside the scratch copy: no absolute paths, no

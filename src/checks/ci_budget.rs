@@ -446,7 +446,20 @@ fn shard_imbalance_findings(
     }
     let median = median(timing.shards.values().copied());
     if median <= 0.0 {
-        return Vec::new();
+        return vec![
+            Finding::new(
+                &rule.id,
+                rule.severity,
+                path,
+                format!("invalid-shard-median:{job}"),
+                format!(
+                    "CI job `{job}` has a non-positive median shard p50 ({}s) in timing snapshot `{path}`; shard imbalance cannot be evaluated",
+                    fmt_secs(median)
+                ),
+            )
+            .expected("recorded shard p50 values with a positive median")
+            .actual(format!("median {}s", fmt_secs(median))),
+        ];
     }
     timing
         .shards

@@ -461,6 +461,54 @@ fn the_refresh_script_computes_p50_and_records_its_window() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A2: a zero median cannot turn shard imbalance detection green silently.
+#[test]
+fn a_zero_median_is_not_silently_green() {
+    let root = scratch("zero-median");
+    write(
+        &root,
+        ".software-factory/policy.yaml",
+        &policy(
+            "    options:\n      ci_budgets:\n        e2e:\n          max_shard_imbalance: 1.5\n",
+        ),
+    );
+    write(
+        &root,
+        ".software-factory/ci-timings.json",
+        &json!({
+            "schema_version": 1,
+            "jobs": {"e2e": {"shards": {"a": 0, "b": 0, "c": 900}}}
+        })
+        .to_string(),
+    );
+    let failed = check(&root);
+    let output = text(&failed);
+    assert_eq!(failed.status.code(), Some(1), "{output}");
+    assert!(output.contains("e2e"), "names the job: {output}");
+    assert!(
+        output.contains("non-positive median"),
+        "names the invalid median: {output}"
+    );
+    assert!(output.contains("0s"), "names the measured median: {output}");
+
+    write(
+        &root,
+        ".software-factory/ci-timings.json",
+        &json!({
+            "schema_version": 1,
+            "jobs": {"e2e": {"shards": {"a": 300, "b": 300, "c": 300}}}
+        })
+        .to_string(),
+    );
+    let repaired = check(&root);
+    assert!(
+        repaired.status.success(),
+        "balanced positive shards clear: {}",
+        text(&repaired)
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A3: static item-to-shard density is checked even with no snapshot yet.
 #[test]
 fn static_fan_out_debt_fails_check_before_telemetry_exists() {
@@ -589,6 +637,24 @@ fn verify_proves_the_fixture_fires_and_the_repair_clears() {
     assert!(
         output.contains("max_p50_seconds"),
         "raising the budget is not a repair: {output}"
+    );
+
+    let runtime_policy = format!(
+        "{}  L2.RUNNING_TOOLCHAIN_MATCHES_THE_PIN:\n    enabled: true\n",
+        policy("    options:\n      ci_budgets:\n        e2e:\n          max_p50_seconds: 900\n")
+    );
+    let abort_repair = json!({
+        ".software-factory/policy.yaml": runtime_policy,
+        ".nvmrc": "99.99.99\n"
+    })
+    .to_string();
+    write(&fixture, ".repair.json", &abort_repair);
+    let aborted_verify = verify(&root);
+    let output = text(&aborted_verify);
+    assert_eq!(aborted_verify.status.code(), Some(1), "{output}");
+    assert!(
+        output.contains("stopped the rule from running"),
+        "a preflight abort cannot pass as a repaired rule: {output}"
     );
 
     let good_repair = json!({
